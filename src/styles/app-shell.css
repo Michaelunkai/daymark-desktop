@@ -6055,11 +6055,37 @@ textarea:focus-visible {
 :root:not([data-theme="light"]) .command-overlay,
 :root:not([data-theme="light"]) .project-dialog__backdrop,
 :root:not([data-theme="light"]) .modal-backdrop,
-:root:not([data-theme="light"]) .task-detail-drawer__backdrop,
-:root:not([data-theme="light"]) .sidebar-backdrop {
+:root:not([data-theme="light"]) .task-detail-drawer__backdrop {
   background: rgba(0, 0, 0, 0.72) !important;
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
+}
+
+/* SIDEBAR DRAWER LAW (Android regression, repeated): the navigation drawer is a
+   SIBLING of its scrim, not a child. Android WebView ignores z-order for
+   backdrop-filter and blurred the open drawer (and the tab bar) into an unusable
+   smear. The scrim therefore NEVER uses backdrop-filter — a flat dim only — and the
+   drawer always paints above it on its own layer. Guarded by src/shell-contract.test.mjs. */
+:root:not([data-theme="light"]) .sidebar-backdrop {
+  background: rgba(0, 0, 0, 0.72) !important;
+}
+.sidebar-backdrop {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+}
+@media (max-width: 720px) {
+  .app-shell .sidebar {
+    z-index: 25;
+    isolation: isolate;
+    transform: translateZ(0);
+  }
+  .app-shell.sidebar-is-collapsed .sidebar {
+    transform: translateX(-105%);
+  }
+  .app-shell .sidebar-backdrop {
+    z-index: 24;
+  }
 }
 :root:not([data-theme="light"]) .order-editor,
 :root:not([data-theme="light"]) .task-editor__surface,

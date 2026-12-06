@@ -506,3 +506,20 @@ test('every task editor exposes direct calendar move and copy actions', () => {
   assert.match(taskEditor, /onChange=\{\(date\) => finishDateTransfer\(date\)\}/)
   assert.match(taskEditor, /task-editor__surface--date-transfer/)
 })
+
+test('sidebar drawer law: scrim never blurs and the drawer always paints above it (Android WebView regression)', () => {
+  const rules = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+  for (const [, selector, body] of rules) {
+    if (!/\.sidebar-backdrop\b/.test(selector)) continue
+    assert.doesNotMatch(
+      body.replace(/backdrop-filter:\s*none\s*!important;?/g, ''),
+      /backdrop-filter\s*:/,
+      `.sidebar-backdrop must never use backdrop-filter (Android WebView blurs the open drawer): ${selector.trim()}`,
+    )
+  }
+  assert.match(styles, /\.sidebar-backdrop\s*\{[^}]*backdrop-filter:\s*none\s*!important/)
+  const lastSidebarZ = [...styles.matchAll(/\.app-shell \.sidebar\s*\{[^}]*z-index:\s*(\d+)/g)].pop()
+  const lastScrimZ = [...styles.matchAll(/\.app-shell \.sidebar-backdrop\s*\{[^}]*z-index:\s*(\d+)/g)].pop()
+  assert.ok(lastSidebarZ && lastScrimZ, 'phone drawer and scrim must declare explicit z-index')
+  assert.ok(Number(lastSidebarZ[1]) > Number(lastScrimZ[1]), 'drawer must stack above its scrim')
+})
