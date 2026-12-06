@@ -506,3 +506,40 @@ test('every task editor exposes direct calendar move and copy actions', () => {
   assert.match(taskEditor, /onChange=\{\(date\) => finishDateTransfer\(date\)\}/)
   assert.match(taskEditor, /task-editor__surface--date-transfer/)
 })
+
+// Phone navigation drawer: the scrim must never cover the drawer and must never
+// blur it. Android WebView showed the drawer dimmed and blurred under the scrim
+// when the two layers' stacking was inverted; these assertions keep both the
+// geometry and the layer order locked so that cannot come back silently.
+const cssWithoutComments = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+const cssRules = [...cssWithoutComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+  selectors: match[1].split(',').map((selector) => selector.replace(/\s+/g, ' ').trim()),
+  body: match[2],
+}))
+const lastZIndexFor = (selector) =>
+  cssRules
+    .filter((rule) => rule.selectors.includes(selector) && /z-index:/.test(rule.body))
+    .map((rule) => Number(rule.body.match(/z-index:\s*(\d+)/)[1]))
+    .at(-1)
+
+test('phone drawer and its scrim share one width and the scrim never covers the drawer', () => {
+  assert.match(styles, /--daymark-drawer-width: min\(280px, 85vw\);/)
+  assert.match(styles, /\.sidebar \{[^}]*width: var\(--daymark-drawer-width\);/)
+  assert.match(styles, /\.sidebar-backdrop \{[^}]*left: var\(--daymark-drawer-width\);/)
+})
+
+test('phone drawer stacks strictly above its scrim', () => {
+  const drawerZ = lastZIndexFor('.sidebar')
+  const scrimZ = lastZIndexFor('.sidebar-backdrop')
+  assert.ok(Number.isInteger(drawerZ) && Number.isInteger(scrimZ), 'drawer and scrim need explicit z-index')
+  assert.ok(drawerZ > scrimZ, `drawer z-index ${drawerZ} must exceed scrim z-index ${scrimZ}`)
+  assert.ok(drawerZ >= 20, 'drawer z-index must sit above page chrome on phones')
+})
+
+test('the navigation scrim is never blurred', () => {
+  const scrimRules = cssRules.filter((rule) => rule.selectors.some((selector) => selector.endsWith('.sidebar-backdrop')))
+  assert.ok(scrimRules.length >= 2, 'scrim rules should be present')
+  for (const rule of scrimRules) {
+    assert.doesNotMatch(rule.body, /backdrop-filter/, `scrim rule must not blur: ${rule.selectors.join(', ')}`)
+  }
+})

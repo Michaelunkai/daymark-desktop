@@ -2286,6 +2286,9 @@ kbd {
 @media (max-width: 720px) {
   :root {
     --daymark-topbar-height: 156px;
+    /* One width for the phone drawer AND its scrim: the scrim starts exactly
+       where the drawer ends, so it can never sit on top of the drawer. */
+    --daymark-drawer-width: min(280px, 85vw);
   }
 
   .topbar {
@@ -2390,11 +2393,11 @@ kbd {
     grid-column: 1 / -1;
     grid-row: 1;
     position: fixed;
-    z-index: 5;
+    z-index: 25;
     top: var(--daymark-topbar-height);
     bottom: 0;
     left: 0;
-    width: min(280px, 85vw);
+    width: var(--daymark-drawer-width);
     box-shadow: 14px 0 30px rgba(31, 41, 43, 0.12);
   }
 
@@ -2410,11 +2413,11 @@ kbd {
 
   .sidebar-backdrop {
     position: fixed;
-    z-index: 4;
+    z-index: 24;
     top: var(--daymark-topbar-height);
     right: 0;
     bottom: 0;
-    left: 0;
+    left: var(--daymark-drawer-width);
     display: block;
     padding: 0;
     border: 0;
@@ -6055,11 +6058,17 @@ textarea:focus-visible {
 :root:not([data-theme="light"]) .command-overlay,
 :root:not([data-theme="light"]) .project-dialog__backdrop,
 :root:not([data-theme="light"]) .modal-backdrop,
-:root:not([data-theme="light"]) .task-detail-drawer__backdrop,
-:root:not([data-theme="light"]) .sidebar-backdrop {
+:root:not([data-theme="light"]) .task-detail-drawer__backdrop {
   background: rgba(0, 0, 0, 0.72) !important;
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
+}
+
+/* The navigation scrim is a flat dim, never a blur: a backdrop-filter over a
+   fixed layer is what made the drawer look dimmed/blurred on Android WebView.
+   Its box also starts at the drawer's right edge (see the 720px block). */
+:root:not([data-theme="light"]) .sidebar-backdrop {
+  background: rgba(0, 0, 0, 0.72) !important;
 }
 :root:not([data-theme="light"]) .order-editor,
 :root:not([data-theme="light"]) .task-editor__surface,

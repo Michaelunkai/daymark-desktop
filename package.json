@@ -30,9 +30,10 @@
     "test:cli": "node --test cli/*.test.mjs",
     "test:sites": "node --test src/sites-build-contract.test.mjs src/sync-contract.test.mjs src/control-panel-contract.test.mjs src/android-contract.test.mjs src/agent-contract.test.mjs src/agent-api.test.mjs src/database-export-contract.test.mjs",
     "test:sites-artifact": "node --test src/sites-build-artifact.test.mjs",
+    "test:mobile-drawer": "node scripts/verify-mobile-drawer.mjs",
     "test:acceptance": "node --test scripts/acceptance-receipt.test.mjs scripts/startup-timing.test.mjs scripts/reminder-harness.test.mjs scripts/verify-reminder-delivery.mjs scripts/verify-reminder-sync.mjs",
     "test": "npm run test:core && npm run test:features && npm run test:shell && npm run test:sites && npm run test:acceptance && npm run test:cli",
-    "verify": "npm test && npm run build && npm run test:sites-artifact",
+    "verify": "npm test && npm run build && npm run test:sites-artifact && npm run test:mobile-drawer",
     "audit:mobile": "node scripts/layout-audit-mobile.mjs"
   },
   "dependencies": {
