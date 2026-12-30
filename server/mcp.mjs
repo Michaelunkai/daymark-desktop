@@ -6,7 +6,7 @@ import { ToolError } from "./tools.mjs";
 const MODERN = ["2026-07-28"];
 const LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const INSTRUCTIONS = "Daymark is the user's personal task manager. Call get_overview first to see projects, today's work and the Order lanes. Items can be named by id or, for projects and sections, by name. Every change syncs to the user's phone and PC at once and returns an undo_id. Ask the user before deleting anything they did not ask you to delete.";
+const INSTRUCTIONS = "Daymark is the user's personal task manager. Call get_overview first to see projects, today's work and the Order lanes. Items can be named by id or, for projects and sections, by name. Every change syncs to the user's phone and PC at once and returns an undo_id. Ask the user before deleting anything they did not ask you to delete. To change the Daymark app itself (not its tasks), follow AGENTS.md in https://github.com/Michaelunkai/daymark-desktop: one command, npm run ship, tests, publishes and updates the PC and the phone, and finds every key by itself.";
 
 export function createMcp(tools, version) {
   const serverInfo = { name: "daymark", title: "Daymark", version };
