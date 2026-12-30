@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     private static final String START_URL = "http://daymark.localhost/";
     private static final String BUNDLED_ASSET_DIRECTORY = "daymark/";
     private static final int SURFACE_COLOR = Color.BLACK;
-    private static final String NATIVE_RELEASE = "1.5.6";
+    private static final String NATIVE_RELEASE = "1.5.7";
     private static final String STARTUP_MARKER_PARAM = "startup";
     private static final String STARTUP_CREATED_MARKER = "daymark:android-startup-created";
     private static final String STARTUP_READY_MARKER = "daymark:android-startup-ready";

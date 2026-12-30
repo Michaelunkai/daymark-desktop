@@ -14,11 +14,16 @@
 claude mcp add --scope user daymark -- cmd /c daymark mcp
 ```
 
-With the address there are two ways to log in. Both use the same password.
+With the address there are three ways to log in. All use the same password, and only you ever type it.
 
 1. **In the browser.** Give the agent only the address. It opens a Daymark page, you type the password once, and the agent gets its own
    access, which you can end under Settings → Connect AI agents.
 2. **As a header.** `Authorization: Bearer <password>`. For agents without a browser login.
+3. **By a link.** For an agent that has neither MCP nor a browser, such as a chat agent: see "Without the password" below. The agent
+   never learns the password.
+
+An agent that knows only the address can find all of this by itself: the address without `/mcp`, `/api/agent/v1` and `/llms.txt`
+answer with the steps, and a request without a login is refused with a message that names them.
 
 ## Commands
 
@@ -85,11 +90,11 @@ It stays on after a restart, and `gmark` opens it again on a PC that receives th
 
 | It says | Reason |
 |---|---|
-| Cloudflare, "bot", "challenge" | It uses an old address. Daymark is not behind Cloudflare. Give it the address from `daymark public status` |
+| Cloudflare, "bot", "challenge", error 1010 | It uses an old address. Daymark is not behind Cloudflare, so nothing has to be changed there. Give it the address from `daymark public status` and tell it to forget the old one |
 | Connection refused, timeout | It uses `127.0.0.1` or a `100.` address from the cloud, or the PC is off |
-| 401 | The password is missing or wrong. The header is `Authorization: Bearer <password>` |
+| 401 | The password or token is missing or wrong. The header is `Authorization: Bearer <password or token>`; the answer says how an agent gets a token |
 | 429 | Too many wrong passwords. Wait, or log in through the browser page later |
-| 404 | The address is incomplete. It ends in `/daymark/mcp` |
+| 404 | The address is incomplete. MCP ends in `/daymark/mcp`, a tool in `/daymark/api/agent/v1/tools/<name>` |
 
 Every request from outside is one line in `data/requests.log`, with the answer it got.
 
@@ -118,7 +123,22 @@ $h = @{ Authorization = 'Bearer <password>' }
 Invoke-RestMethod http://127.0.0.1:18780/api/agent/v1/tools/add_task -Method Post -Headers $h -ContentType application/json -Body '{"title":"Buy milk","due_date":"tomorrow"}'
 ```
 
-The OpenAPI description for agents that import one is at `http://127.0.0.1:18780/api/openapi.json`.
+`GET /api/agent/v1/tools` lists every tool with its arguments. The OpenAPI description for agents that import one is at
+`http://127.0.0.1:18780/api/openapi.json`. From the cloud, put the address from `daymark public status` in front instead:
+`https://<PC name>.<tailnet>.ts.net/daymark/api/agent/v1/tools/<name>`.
+
+## Without the password: a link you open
+
+For any agent that can send HTTP requests, with or without MCP. Tell the agent only the address; it does the rest:
+
+1. It sends `POST <address>/oauth/device` with `{"client_name":"<its name>"}` and gets `device_code` and `verification_uri_complete`.
+2. It gives you that link. You open it on any device, check the agent's name and code, and type the connection password.
+3. It sends `POST <address>/oauth/token` with `{"grant_type":"device_code","device_code":"..."}` every 5 seconds. The answer is
+   `authorization_pending` until you have typed the password, then it holds `access_token`.
+4. It sends `Authorization: Bearer <access_token>` with every request, to the tools and to MCP alike.
+
+The link works for 10 minutes. The token does not have to be renewed. It ends when you remove the agent under
+Settings → Connect AI agents, or change the password.
 
 ## Password
 

@@ -1,7 +1,7 @@
 {
   "name": "daymark-desktop",
   "private": true,
-  "version": "1.5.6",
+  "version": "1.5.7",
   "description": "Daymark: tasks, notes and diary for Windows and Android, synced through your own PC.",
   "author": "Michael Fedorovsky",
   "main": "desktop/main.mjs",

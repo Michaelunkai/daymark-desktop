@@ -271,6 +271,53 @@ test("an agent with only the address logs in through the password page", async (
   assert.ok(!stored.includes(renewed.data.access_token));
 });
 
+test("an agent without MCP, browser or password connects through a link the user opens", async () => {
+  const headers = outside("203.0.113.44");
+  const refused = await call("/api/agent/v1/tools/get_overview", { method: "POST", body: {}, headers });
+  assert.equal(refused.status, 401);
+  assert.match(refused.data.message, /Authorization: Bearer/);
+  const guide = (await call(new URL(refused.data.help).pathname, { headers })).data;
+  assert.equal(guide.name, "Daymark");
+  assert.ok(guide.without_password.length && guide.without_mcp.length && !JSON.stringify(guide).includes(key));
+  const text = await call("/llms.txt", { headers });
+  assert.ok(text.status === 200 && text.data.includes("/oauth/device") && text.headers.get("content-type").startsWith("text/plain"));
+  assert.equal((await call("/api/agent/v1")).data.mcp, `${base}/mcp`, "on this PC too");
+
+  const asked = (await call("/oauth/device", { method: "POST", headers, body: { client_name: "Chat <b>agent" } })).data;
+  assert.match(asked.user_code, /^[A-Z]{4}-[A-Z]{4}$/);
+  const link = new URL(asked.verification_uri_complete);
+  const poll = () => call("/oauth/token", { method: "POST", headers, body: { grant_type: "device_code", device_code: asked.device_code } });
+  assert.equal((await poll()).data.error, "authorization_pending");
+  const page = await call(link.pathname + link.search, { headers });
+  assert.ok(page.status === 200 && page.data.includes(asked.user_code) && page.data.includes("Connection password") && !page.data.includes("<b>"));
+  assert.equal((await call("/oauth/connect?code=BBBB-BBBB", { headers })).status, 404);
+  const type = (password, code = asked.user_code) => call("/oauth/connect", { method: "POST", headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" }, body: String(new URLSearchParams({ code, password })) });
+  assert.equal((await type("wrong password")).status, 401);
+  assert.equal((await poll()).data.error, "authorization_pending", "a wrong password connects nothing");
+  assert.equal((await type(PASSWORD, "BBBB-BBBB")).status, 404);
+  const done = await type(PASSWORD);
+  assert.ok(done.status === 200 && done.data.includes("Connected"));
+  const issued = await poll();
+  assert.ok(issued.status === 200 && issued.data.access_token.startsWith("dma_"));
+  assert.ok(issued.data.expires_in > 10 * 365 * 24 * 3600, "it does not have to be renewed");
+  assert.equal((await poll()).status, 400, "a request works once");
+  const token = issued.data.access_token;
+  assert.equal((await call("/api/agent/v1/tools/get_overview", { method: "POST", body: {}, auth: token, headers })).status, 200);
+  assert.equal((await call("/api/agent/v1/tools", { auth: token, headers })).data.tools.length > 10, true);
+  assert.equal((await rpc("tools/list", {}, { auth: token, headers })).status, 200);
+  // The form of the standard works as well, and the token never opens what a stranger must not reach.
+  const again = (await call("/oauth/device", { method: "POST", headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" }, body: "client_name=Second" })).data;
+  assert.equal((await call("/oauth/token", { method: "POST", headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" }, body: String(new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: again.device_code })) })).data.error, "authorization_pending");
+  assert.equal((await call("/api/agent/v1/keys", { auth: token, headers })).status, 404);
+  assert.equal((await call("/api/pair", { method: "POST", auth: token, headers: { ...headers, "X-Daymark-Pair": "1" } })).status, 404);
+  // The user sees the agent and can end it.
+  const listed = (await call("/api/connection", { auth: key })).data.agents.find((agent) => agent.id === asked.client_id);
+  assert.equal(listed.name, "Chat <b>agent");
+  assert.ok(!readFileSync(join(root, "data", "agent-logins.json"), "utf8").includes(token));
+  assert.equal((await call(`/api/connection/agents/${asked.client_id}`, { method: "DELETE", auth: key })).status, 204);
+  assert.equal((await call("/api/agent/v1/tools/get_overview", { method: "POST", body: {}, auth: token, headers })).status, 401);
+});
+
 // What Tailscale Funnel and other tunnels do: connect from this computer and say who really asked.
 const outside = (from = "203.0.113.7") => ({ "X-Forwarded-For": from, "X-Forwarded-Proto": "https", "Tailscale-Funnel-Request": "?1" });
 

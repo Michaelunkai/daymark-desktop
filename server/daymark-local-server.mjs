@@ -27,7 +27,7 @@ const ATTACH_DIR = join(DATA_DIR, "attachments");
 const KEYS_FILE = join(DATA_DIR, "agent-keys.json");
 const RECEIPTS_FILE = join(DATA_DIR, "receipts.json");
 const PORT = Number(process.env.DAYMARK_LOCAL_PORT ?? 18780);
-const VERSION = "1.5.6";
+const VERSION = "1.5.7";
 const HISTORY_KEEP = 5;
 // Full-state sync PUTs carry the whole workspace (2.7MB on 2026-12-14 and growing).
 // The old 2.5MB cap silently destroyed the phone's pushes once its state outgrew it.
@@ -350,7 +350,7 @@ function publicUrl() {
   return publicCache.url;
 }
 function isAgentRoute(pathname) {
-  return ["/", "/mcp", "/mcp/", "/api/openapi.json"].includes(pathname) || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-")
+  return ["/", "/mcp", "/mcp/", "/api/openapi.json", "/api/agent/v1", "/llms.txt"].includes(pathname) || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-")
     || (pathname.startsWith("/api/agent/v1/") && !pathname.startsWith("/api/agent/v1/keys"));
 }
 /** The address this request was made to, as the caller knows it. */
@@ -682,7 +682,7 @@ async function handleAgent(req, res, pathname, url = new URL("http://local/")) {
 
   if (!state) return json(res, { error: "workspace_not_initialized" }, 409);
   const key = await identify(req);
-  if (!key) return json(res, { error: auth.blocked(callerAddress(req)) ? "too_many_attempts" : "unauthorized" }, auth.blocked(callerAddress(req)) ? 429 : 401);
+  if (!key) return refuseAgent(req, res);
 
   if (pathname === "/tools" && req.method === "GET") return json(res, { tools: tools.list() });
   const toolMatch = pathname.match(/^\/tools\/([a-z_]{2,40})$/);
@@ -985,15 +985,59 @@ function clientManifest() {
 }
 
 // ---------- AI agents: MCP, its login, and the API description ----------
+/** Everything an agent needs to start, readable without a login. It holds no data and no secret. */
+function agentGuide(origin) {
+  return {
+    name: "Daymark",
+    version: VERSION,
+    about: "The user's own task manager: projects, tasks, notes, the Order lanes, diary and reminders. This address is the only one; no bot filter sits in front of it.",
+    mcp: `${origin}/mcp`,
+    transport: "Streamable HTTP",
+    login: "OAuth in the browser, or the header Authorization: Bearer <connection password or token>",
+    api: `${origin}/api/agent/v1/tools/<tool>`,
+    openapi: `${origin}/api/openapi.json`,
+    without_mcp: [
+      `Every tool is POST ${origin}/api/agent/v1/tools/<tool> with a JSON body and the header Authorization: Bearer <token>.`,
+      `GET ${origin}/api/agent/v1/tools lists the tools with their arguments. Call get_overview first.`,
+      "Every change answers with an undo_id; POST the tool undo with it to take the change back.",
+    ],
+    without_password: [
+      `POST ${origin}/oauth/device with the JSON body {"client_name":"<your name>"}.`,
+      "Give the user the link in verification_uri_complete. They open it on any device and type their connection password.",
+      `POST ${origin}/oauth/token with the JSON body {"grant_type":"device_code","device_code":"<device_code>"} every 5 seconds until it holds access_token.`,
+      "Keep access_token and send it as the Bearer token. It does not have to be renewed; the user can end it in Settings, Connect AI agents.",
+    ],
+    answers: { 401: "No token, or a wrong one", 404: "The address is incomplete or the tool does not exist", 422: "The request cannot be carried out; message says why", 429: "Too many wrong attempts from your address; wait 15 minutes" },
+  };
+}
+function agentGuideText(origin) {
+  const guide = agentGuide(origin);
+  return [`# Daymark ${guide.version}`, "", guide.about, "", "## With MCP", `Address: ${guide.mcp} (${guide.transport}). Login: ${guide.login}.`, "", "## Without MCP", ...guide.without_mcp.map((line) => `- ${line}`),
+    `- Description for importing: ${guide.openapi}`, "", "## Without the password", ...guide.without_password.map((line, index) => `${index + 1}. ${line}`), "",
+    "## Answers", ...Object.entries(guide.answers).map(([status, meaning]) => `- ${status}: ${meaning}`), ""].join("\n");
+}
+/** Form fields, also when the agent sent them as JSON. */
+function fields(text, req) {
+  if (!String(req.headers["content-type"] ?? "").includes("json")) return new URLSearchParams(text);
+  let body = {}; try { body = JSON.parse(text || "{}"); } catch {}
+  return new URLSearchParams(Object.entries(body ?? {}).filter(([, value]) => ["string", "number"].includes(typeof value)).map(([name, value]) => [name, String(value)]));
+}
+/** The answer to a request without a valid login: says what to send and where an agent can get it. */
+function refuseAgent(req, res) {
+  const blocked = auth.blocked(callerAddress(req));
+  const origin = baseUrl(req);
+  return json(res, { error: blocked ? "too_many_attempts" : "unauthorized", message: blocked ? "Too many wrong attempts from your address. Wait 15 minutes."
+    : `Send the header Authorization: Bearer <connection password or token>. An agent without one starts with POST ${origin}/oauth/device; the steps are at ${origin}/api/agent/v1`, help: `${origin}/api/agent/v1` },
+  blocked ? 429 : 401, { ...CORS, "WWW-Authenticate": 'Bearer realm="Daymark"' });
+}
 async function handleAgentEntry(req, res, pathname, url) {
   const origin = baseUrl(req);
   const relayed = isRelayed(req);
   const open = { ...CORS, "Access-Control-Allow-Headers": "*" };
   // From outside, agents may also be web pages: every request has to carry its own secret, so no page can borrow a login.
   const reply = relayed ? { ...CORS, "Access-Control-Expose-Headers": "WWW-Authenticate" } : {};
-  if (relayed && pathname === "/" && req.method !== "POST") {
-    return json(res, { name: "Daymark", mcp: `${origin}/mcp`, transport: "Streamable HTTP", login: "OAuth in the browser, or the header Authorization: Bearer <connection password>", openapi: `${origin}/api/openapi.json` }, 200, open);
-  }
+  if ((relayed && pathname === "/" && req.method !== "POST") || pathname === "/api/agent/v1") return json(res, agentGuide(origin), 200, open);
+  if (pathname === "/llms.txt") { res.writeHead(200, { ...open, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }); return res.end(agentGuideText(origin)); }
   if (pathname === "/api/openapi.json") return json(res, openApi(tools.list(), origin, VERSION), 200, open);
   if (pathname.startsWith("/.well-known/oauth-protected-resource")) return json(res, oauth.resource(origin), 200, open);
   if (pathname.startsWith("/.well-known/oauth-authorization-server")) return json(res, oauth.metadata(origin), 200, open);
@@ -1003,14 +1047,27 @@ async function handleAgentEntry(req, res, pathname, url) {
     return json(res, answer.body, answer.status, open);
   }
   if (pathname === "/oauth/token" && req.method === "POST") {
-    const answer = oauth.token(new URLSearchParams(await readBody(req, 20_000)));
+    const answer = oauth.token(fields(await readBody(req, 20_000), req));
     return json(res, answer.body, answer.status, open);
+  }
+  const pageHeaders = { "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" };
+  // An agent without a browser asks for a link; the user opens it and types the password there.
+  if (pathname === "/oauth/device" && req.method === "POST") {
+    const asked = fields(await readBody(req, 20_000), req);
+    const answer = oauth.device(Object.fromEntries(asked), origin, relayed ? callerAddress(req) : null);
+    return json(res, answer.body, answer.status, open);
+  }
+  if (pathname === "/oauth/connect" && (req.method === "GET" || req.method === "POST")) {
+    const params = req.method === "GET" ? url.searchParams : new URLSearchParams(await readBody(req, 20_000));
+    const answer = await oauth.connect(params, req.method === "POST" ? params.get("password") ?? "" : null, origin, callerAddress(req));
+    res.writeHead(answer.status, { ...pageHeaders, "Content-Type": "text/html; charset=utf-8" });
+    return res.end(answer.html);
   }
   if (pathname === "/oauth/authorize" && (req.method === "GET" || req.method === "POST")) {
     const params = req.method === "GET" ? url.searchParams : new URLSearchParams(await readBody(req, 20_000));
     const password = req.method === "POST" ? params.get("password") ?? "" : null;
     const answer = await oauth.authorize(params, password, origin, callerAddress(req));
-    const headers = { "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" };
+    const headers = pageHeaders;
     if (answer.location) { res.writeHead(302, { ...headers, Location: answer.location }); return res.end(); }
     res.writeHead(answer.status, { ...headers, "Content-Type": "text/html; charset=utf-8" });
     return res.end(answer.html);
@@ -1062,7 +1119,7 @@ const server = http.createServer(async (req, res) => {
     if (!isOwnHost(req.headers.host)) return json(res, { error: "unknown_host" }, 421, {});
     if (isRelayed(req) && !isAgentRoute(pathname)) return json(res, { error: "not_found" }, 404, {});
     if (pathname === "/api/client") return json(res, clientManifest());
-    if ((isRelayed(req) && pathname === "/") || pathname === "/mcp" || pathname === "/mcp/" || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-") || pathname === "/api/openapi.json") return handleAgentEntry(req, res, pathname, url);
+    if ((isRelayed(req) && pathname === "/") || pathname === "/mcp" || pathname === "/mcp/" || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-") || pathname === "/api/openapi.json" || pathname === "/api/agent/v1" || pathname === "/llms.txt") return handleAgentEntry(req, res, pathname, url);
     // Pairing a device: the user's own computer or Tailscale devices need nothing
     // more; any other address needs the connection password. The custom header
     // keeps web pages out, because browsers may not send it across origins.

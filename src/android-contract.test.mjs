@@ -27,8 +27,8 @@ test("Android release exposes the shared responsive app with the premium launche
 
   assert.match(manifest, /android:icon="@drawable\/ic_daymark_launcher"/);
   assert.match(manifest, /android:roundIcon="@drawable\/ic_daymark_launcher"/);
-  assert.match(gradle, /versionCode 45/);
-  assert.match(gradle, /versionName "1\.5\.6"/);
+  assert.match(gradle, /versionCode 46/);
+  assert.match(gradle, /versionName "1\.5\.7"/);
   // Updates only install over the app when every release uses the same key.
   assert.match(gradle, /signingConfig signingConfigs\.release/);
   assert.match(gradle, /System\.getenv\("DAYMARK_SIGNING"\)/);
@@ -54,7 +54,7 @@ test("Android release exposes the shared responsive app with the premium launche
   assert.match(activity, /setCacheMode\(WebSettings\.LOAD_DEFAULT\)/);
   assert.match(activity, /clientFiles\.update\(\)/);
   assert.match(activity, /clientFiles\.discard\(\)/);
-  assert.match(activity, /NATIVE_RELEASE = "1\.5\.6"/);
+  assert.match(activity, /NATIVE_RELEASE = "1\.5\.7"/);
   assert.match(activity, /STARTUP_CREATED_MARKER/);
   assert.match(activity, /STARTUP_READY_MARKER/);
   assert.match(activity, /appendQueryParameter\(STARTUP_MARKER_PARAM, STARTUP_CREATED_MARKER\)/);

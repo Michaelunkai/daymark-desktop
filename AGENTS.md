@@ -13,7 +13,10 @@ An agent that wants an address and a login uses `http://127.0.0.1:18780/mcp` and
 (details: `docs/CONNECT-AGENTS.md`).
 
 **An agent in the cloud** uses the address that `daymark public status` prints on the PC, ending in `/daymark/mcp`, with the same password.
-Never send one to an old address on `chatgpt.site`: nothing there is kept up to date, and its bot filter blocks agents.
+Without MCP, every tool is `POST <address>/api/agent/v1/tools/<name>`. An agent that has no password asks for a link the user opens
+(`POST <address>/oauth/device`); the address itself explains the steps at `/api/agent/v1` and `/llms.txt`.
+Never send one to an old address on `chatgpt.site` or behind Cloudflare ("error 1010", "bot"): nothing there is kept up to date, its bot
+filter blocks agents, and no setting there has to be changed.
 
 ## Change the app
 ```powershell
