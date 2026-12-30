@@ -1,0 +1,331 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { createServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const PASSWORD = `test-${randomBytes(6).toString("hex")}`;
+const root = mkdtempSync(join(tmpdir(), "daymark-server-"));
+let base;
+let key;
+let child;
+
+const freePort = () => new Promise((resolve) => { const probe = createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+async function start(port) {
+  // A copy, so the server's own folder logic never touches the repository.
+  mkdirSync(join(root, "tools"), { recursive: true });
+  cpSync(fileURLToPath(new URL("./", import.meta.url)), join(root, "tools"), { recursive: true });
+  mkdirSync(join(root, "dist", "client", "assets"), { recursive: true });
+  writeFileSync(join(root, "dist", "client", "index.html"), "<!doctype html><title>Daymark</title>");
+  child = spawn(process.execPath, [join(root, "tools", "daymark-local-server.mjs")], { env: { ...process.env, DAYMARK_LOCAL_PORT: String(port), DAYMARK_LOCAL_DATA: join(root, "data"), DAYMARK_CLIENT_DIR: "", DAYMARK_NO_CHILDREN: "1", DAYMARK_DISABLE_REMINDER_VOICE: "1", DAYMARK_NO_TASK_GUARD: "1" }, stdio: "ignore" });
+  base = `http://127.0.0.1:${port}`;
+  for (let attempt = 0; attempt < 100; attempt += 1) { try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {} await new Promise((resolve) => setTimeout(resolve, 50)); }
+  throw new Error("The server did not start.");
+}
+const call = async (path, { method = "GET", body, headers = {}, auth } = {}) => {
+  const response = await fetch(base + path, { method, redirect: "manual", headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(auth ? { Authorization: `Bearer ${auth}` } : {}), ...headers }, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+  const text = await response.text();
+  let data = text; try { data = JSON.parse(text); } catch {}
+  return { status: response.status, data, headers: response.headers };
+};
+const tool = (name, args, auth = key) => call(`/api/agent/v1/tools/${name}`, { method: "POST", body: args ?? {}, auth });
+const rpc = (method, params, { headers = {}, auth = PASSWORD, id = 1 } = {}) => call("/mcp", { method: "POST", auth, headers: { Accept: "application/json, text/event-stream", ...headers }, body: { jsonrpc: "2.0", id, method, params } });
+const pull = async (after) => (await call(`/api/sync/${key}/changes?after=${after}&delta=1&wait=0`)).data;
+
+before(async () => {
+  await start(await freePort());
+  key = (await call("/api/pair", { method: "POST", headers: { "X-Daymark-Pair": "1" } })).data.key;
+});
+after(async () => { child.kill(); await new Promise((resolve) => child.once("exit", resolve)); rmSync(root, { recursive: true, force: true }); });
+
+test("a new installation has its own key and an empty Inbox that real data overrides", async () => {
+  assert.match(key, /^[\w-]{22}$/);
+  const { data } = await call(`/api/sync/${key}`);
+  assert.deepEqual(Object.keys(data.state.projects), ["project-inbox"]);
+  assert.equal(data.state.projects["project-inbox"].updatedAt, new Date(0).toISOString());
+  assert.equal(Object.keys(data.state.tasks).length, 0);
+  assert.ok(!JSON.stringify(data).includes(key), "the key must never be echoed");
+});
+
+test("strangers get nothing: unknown keys, missing headers and rebound host names are refused", async () => {
+  const stranger = "A".repeat(22);
+  assert.equal((await call(`/api/sync/${stranger}`)).status, 404);
+  assert.equal((await call(`/api/sync/${stranger}/changes?after=0&wait=0`)).status, 404);
+  assert.equal((await tool("get_overview", {}, stranger)).status, 401);
+  assert.equal((await call("/api/pair", { method: "POST" })).status, 403);
+  const rebound = await new Promise((resolve) => http.get(`${base}/`, { headers: { Host: "evil.example.com" } }, (response) => resolve(response.resume())));
+  assert.equal(rebound.statusCode, 421);
+});
+
+test("the password is stored only as a hash and opens the API; a wrong one does not", async () => {
+  assert.equal((await call("/api/password", { method: "PUT", body: { password: PASSWORD } })).status, 401);
+  assert.equal((await call("/api/password", { method: "PUT", body: { password: "short" }, auth: key })).status, 422);
+  assert.equal((await call("/api/password", { method: "PUT", body: { password: PASSWORD }, auth: key })).status, 200);
+  assert.ok(!readFileSync(join(root, "data", "auth.json"), "utf8").includes(PASSWORD));
+  assert.equal((await tool("get_overview", {}, PASSWORD)).status, 200);
+  assert.equal((await tool("get_overview", {}, `${PASSWORD}x`)).status, 401);
+  const basic = await call("/api/agent/v1/tools", { headers: { Authorization: `Basic ${Buffer.from(`any:${PASSWORD}`).toString("base64")}` } });
+  assert.equal(basic.status, 200);
+});
+
+test("a change is delivered as only the records it touched, and at once", async () => {
+  const start = (await call(`/api/sync/${key}`)).data.revision;
+  const waiting = call(`/api/sync/${key}/changes?after=${start}&delta=1&wait=20`);
+  const began = Date.now();
+  const { data } = await tool("add_task", { title: "Water the plants" });
+  const news = (await waiting).data;
+  assert.ok(Date.now() - began < 1000, "waiting clients are woken by the change itself");
+  assert.equal(news.delta, true);
+  assert.deepEqual(Object.keys(news.state.tasks), [data.task.id]);
+  assert.equal(news.state.projects, undefined);
+});
+
+test("a client waiting for news is not answered until there is some", async () => {
+  const { revision } = (await call(`/api/sync/${key}`)).data;
+  const began = Date.now();
+  const quiet = await call(`/api/sync/${key}/changes?after=${revision}&delta=1&wait=1`);
+  assert.equal(quiet.status, 204);
+  assert.ok(Date.now() - began >= 950, "the wait must really be held open");
+  assert.match(quiet.headers.get("x-daymark-digest"), /^\d+\.[0-9a-f]+$/);
+});
+
+test("a device that pushes while behind receives everything it missed", async () => {
+  const behind = (await call(`/api/sync/${key}`)).data.revision;
+  const missed = (await tool("add_task", { title: "Added by the PC meanwhile" })).data.task.id;
+  const now = new Date().toISOString();
+  const mine = { id: "task-phone", content: "Added on the phone", description: "", projectId: "project-inbox", sectionId: null, parentId: null, priority: 4, due: null, completedAt: null, completionContext: null, order: 1, createdAt: now, updatedAt: now };
+  const { data } = await call(`/api/sync/${key}`, { method: "PUT", body: { expectedRevision: behind, delta: true, state: { updatedAt: now, tasks: { [mine.id]: mine } } } });
+  assert.equal(data.delta, true);
+  assert.ok(data.state.tasks[missed], "the answer must contain the change made in between");
+  assert.equal(data.state.tasks[mine.id], undefined, "what was just sent is not sent back");
+  assert.ok((await call(`/api/sync/${key}`)).data.state.tasks[mine.id]);
+});
+
+test("a stale copy never overwrites a newer edit, and a deleted task stays deleted", async () => {
+  const id = (await tool("add_task", { title: "Original" })).data.task.id;
+  const old = (await call(`/api/sync/${key}`)).data;
+  await tool("update_task", { id, title: "Newer" });
+  const stale = await call(`/api/sync/${key}`, { method: "PUT", body: { expectedRevision: old.revision, delta: true, state: { updatedAt: old.state.updatedAt, tasks: { [id]: old.state.tasks[id] } } } });
+  assert.equal(stale.data.state.tasks[id].content, "Newer");
+  await tool("delete_item", { kind: "task", id });
+  await call(`/api/sync/${key}`, { method: "PUT", body: { expectedRevision: old.revision, delta: true, state: { updatedAt: old.state.updatedAt, tasks: { [id]: old.state.tasks[id] } } } });
+  assert.equal((await call(`/api/sync/${key}`)).data.state.tasks[id], undefined);
+});
+
+test("damaged records are repaired so every app can open and complete them", async () => {
+  const { revision } = (await call(`/api/sync/${key}`)).data;
+  const now = new Date().toISOString();
+  await call(`/api/sync/${key}`, { method: "PUT", body: { expectedRevision: revision, delta: true, state: { updatedAt: now, tasks: { "task-odd": { content: "No id, no project", projectId: "gone", due: { date: "2027-02-01" }, updatedAt: now } } } } });
+  const { task } = (await tool("get_item", { kind: "task", id: "task-odd" })).data;
+  assert.equal(task.project, "Inbox");
+  assert.equal(task.due_date, "2027-02-01");
+  assert.equal((await tool("set_completed", { kind: "task", id: "task-odd" })).data.task.status, "completed");
+});
+
+test("older full-document clients keep working", async () => {
+  const { data } = await call(`/api/sync/${key}`);
+  const push = await call(`/api/sync/${key}`, { method: "PUT", body: { expectedRevision: data.revision, state: data.state } });
+  assert.equal(push.status, 200);
+  assert.equal(push.data.revision, data.revision + 1);
+  const news = (await call(`/api/sync/${key}/changes?after=${data.revision}`)).data;
+  assert.ok(news.state.projects["project-inbox"]);
+});
+
+test("a client that saw a newer revision than the server gets a complete answer", async () => {
+  const { revision } = (await call(`/api/sync/${key}`)).data;
+  const news = await pull(revision + 500);
+  assert.equal(news.delta, undefined);
+  assert.equal(news.revision, revision + 501);
+  assert.ok(news.state.projects["project-inbox"]);
+});
+
+test("every tool works end to end and every change can be undone", async () => {
+  const project = (await tool("save_project", { name: "Garden", color: "teal" })).data.project;
+  const section = (await tool("save_section", { project: "garden", name: "Spring" })).data.section;
+  const added = (await tool("add_task", { title: "Plant tomatoes", project: "Garden", section: "spring", due_date: "tomorrow", due_time: "9:30", priority: 2 })).data;
+  assert.equal(added.task.section, "Spring");
+  assert.equal(added.task.due_time, "09:30");
+  assert.equal((await tool("list_tasks", { project: "Garden", due: "upcoming" })).data.total, 1);
+  assert.equal((await tool("update_task", { id: added.task.id, due_date: "" })).data.task.due_date, undefined);
+  const done = (await tool("set_completed", { kind: "task", id: added.task.id })).data;
+  assert.equal(done.task.status, "completed");
+  assert.equal((await tool("undo", { undo_id: done.undo_id })).status, 200);
+  assert.equal((await tool("get_item", { kind: "task", id: added.task.id })).data.task.status, "open");
+  const gone = (await tool("delete_item", { kind: "task", id: added.task.id })).data;
+  assert.equal((await tool("get_item", { kind: "task", id: added.task.id })).status, 422);
+  await tool("undo", { undo_id: gone.undo_id });
+  assert.equal((await tool("get_item", { kind: "task", id: added.task.id })).data.task.title, "Plant tomatoes");
+  await tool("delete_item", { kind: "section", id: section.id });
+  assert.equal((await tool("get_item", { kind: "task", id: added.task.id })).data.task.section_id, undefined);
+
+  const note = (await tool("save_note", { title: "Ideas", body: "One" })).data.note;
+  assert.equal((await tool("save_note", { id: note.id, body: "Two", append: true })).data.note.body, "One\nTwo");
+  const order = (await tool("save_order_item", { title: "Call the bank" })).data.order_item;
+  assert.equal((await tool("save_order_item", { id: order.id, lane: "later" })).data.order_item.lane_name, "Later");
+  assert.equal((await tool("set_completed", { kind: "order_item", id: order.id })).data.completed, true);
+  assert.equal((await tool("list_tasks", { status: "completed", text: "Call the bank" })).data.total, 1);
+  await tool("write_diary", { body: "A good day", mood: "calm" });
+  assert.equal((await tool("read_diary")).data.entries[0].mood, "calm");
+  const reminder = (await tool("add_reminder", { title: "Dentist", date: "tomorrow", time: "10:00", minutes_before: [30, 0] })).data.reminder;
+  assert.equal(reminder.alerts.length, 2);
+  assert.equal((await tool("list_reminders")).data.total, 1);
+  assert.ok((await tool("search", { query: "tomatoes" })).data.items.some((entry) => entry.kind === "task"));
+  await tool("delete_item", { kind: "project", id: project.id });
+  assert.equal((await tool("get_item", { kind: "project", id: project.id })).status, 422);
+});
+
+test("tools explain mistakes instead of storing bad data", async () => {
+  for (const [name, args, pattern] of [
+    ["add_task", {}, /"title" is required/],
+    ["add_task", { title: "x", project: "Nowhere" }, /No project matches/],
+    ["add_task", { title: "x", due_date: "2026-02-30" }, /not a real date/],
+    ["add_task", { title: "x", priority: 9 }, /at most 4/],
+    ["add_task", { title: "x", colour: "red" }, /Unknown argument/],
+    ["delete_item", { kind: "project", id: "project-inbox" }, /Inbox cannot be deleted/],
+  ]) {
+    const { status, data } = await tool(name, args);
+    assert.equal(status, 422, name);
+    assert.match(data.message, pattern);
+  }
+});
+
+test("the older REST routes keep their contract", async () => {
+  const created = await call("/api/agent/v1/tasks", { method: "POST", auth: key, body: { title: "Legacy", due: { date: "2027-01-01" } } });
+  assert.equal(created.status, 201);
+  const { id } = created.data.task;
+  assert.equal(created.data.task.content, "Legacy");
+  assert.equal(created.data.task.projectId, "project-inbox");
+  const patched = await call(`/api/agent/v1/tasks/${id}`, { method: "PATCH", auth: key, body: { title: "Renamed" } });
+  assert.equal(patched.data.task.content, "Renamed");
+  const removed = await call(`/api/agent/v1/tasks/${id}/delete`, { method: "POST", auth: key, body: { confirm: "delete" } });
+  assert.equal(removed.data.deleted, true);
+  assert.equal((await call(`/api/agent/v1/undo/${removed.data.undo.id}`, { method: "POST", auth: key })).status, 200);
+  assert.equal((await call(`/api/agent/v1/tasks/${id}`, { auth: key })).data.task.content, "Renamed");
+});
+
+test("MCP answers clients of both protocol generations", async () => {
+  const hello = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  assert.equal(hello.data.result.protocolVersion, "2025-06-18");
+  assert.equal((await call("/mcp", { method: "POST", auth: PASSWORD, body: { jsonrpc: "2.0", method: "notifications/initialized" } })).status, 202);
+  const { tools } = (await rpc("tools/list", {})).data.result;
+  assert.ok(tools.length >= 15);
+  for (const entry of tools) assert.equal(entry.inputSchema.type, "object");
+  const result = (await rpc("tools/call", { name: "add_task", arguments: { title: "From an agent" } })).data.result;
+  assert.equal(result.isError, false);
+  assert.equal(result.structuredContent.task.title, "From an agent");
+  assert.equal((await rpc("tools/call", { name: "add_task", arguments: {} })).data.result.isError, true);
+  assert.equal((await rpc("tools/call", { name: "nope" })).data.error.code, -32602);
+
+  const meta = { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } };
+  const headers = { "MCP-Protocol-Version": "2026-07-28" };
+  const discover = (await rpc("server/discover", meta, { headers })).data.result;
+  assert.equal(discover.resultType, "complete");
+  assert.deepEqual(discover.supportedVersions, ["2026-07-28"]);
+  assert.ok((await rpc("tools/list", meta, { headers })).data.result.ttlMs > 0);
+  assert.equal((await rpc("tools/call", { name: "get_overview", arguments: {}, ...meta }, { headers })).data.result.isError, false);
+  assert.equal((await rpc("ping", meta, { headers })).status, 404);
+  const future = await rpc("tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "2099-01-01" } }, { headers: { "MCP-Protocol-Version": "2099-01-01" } });
+  assert.equal(future.status, 400);
+  assert.equal(future.data.error.code, -32022);
+  assert.equal((await call("/mcp", { auth: PASSWORD })).status, 405);
+  assert.equal((await rpc("tools/list", {}, { headers: { Origin: "https://evil.example" } })).status, 403);
+});
+
+test("an agent with only the address logs in through the password page", async () => {
+  const refused = await rpc("tools/list", {}, { auth: null });
+  assert.equal(refused.status, 401);
+  const place = /resource_metadata="([^"]+)"/.exec(refused.headers.get("www-authenticate"))[1];
+  const resource = (await call(new URL(place).pathname)).data;
+  assert.equal(resource.resource, `${base}/mcp`);
+  const metadata = (await call("/.well-known/oauth-authorization-server")).data;
+  const redirect = "http://127.0.0.1:5555/callback";
+  assert.equal((await call("/oauth/register", { method: "POST", body: { redirect_uris: ["http://evil.example/cb"] } })).status, 400);
+  const client = (await call(new URL(metadata.registration_endpoint).pathname, { method: "POST", body: { client_name: "Agent <b>", redirect_uris: [redirect] } })).data;
+  const verifier = randomBytes(32).toString("base64url");
+  const query = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: "http://127.0.0.1:6666/callback", state: "s1", code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" });
+  const form = await call(`/oauth/authorize?${query}`);
+  assert.equal(form.status, 200);
+  assert.ok(form.data.includes("Connection password") && !form.data.includes("<b>"));
+  const submit = (password) => call("/oauth/authorize", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `${query}&password=${encodeURIComponent(password)}` });
+  assert.equal((await submit("wrong password")).status, 401);
+  const accepted = await submit(PASSWORD);
+  assert.equal(accepted.status, 302);
+  const target = new URL(accepted.headers.get("location"));
+  assert.equal(target.searchParams.get("state"), "s1");
+  const exchange = (fields) => call("/oauth/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: String(new URLSearchParams(fields)) });
+  const grant = { grant_type: "authorization_code", code: target.searchParams.get("code"), client_id: client.client_id, redirect_uri: "http://127.0.0.1:6666/callback", code_verifier: verifier };
+  const issued = await exchange(grant);
+  assert.equal(issued.status, 200);
+  assert.equal((await exchange(grant)).status, 400, "a code works once");
+  assert.equal((await rpc("tools/list", {}, { auth: issued.data.access_token })).status, 200);
+  const renewed = await exchange({ grant_type: "refresh_token", refresh_token: issued.data.refresh_token, client_id: client.client_id });
+  assert.equal(renewed.status, 200);
+  assert.equal((await rpc("tools/list", {}, { auth: issued.data.access_token })).status, 401);
+  assert.equal((await rpc("tools/list", {}, { auth: renewed.data.access_token })).status, 200);
+  const stored = readFileSync(join(root, "data", "agent-logins.json"), "utf8");
+  assert.ok(!stored.includes(renewed.data.access_token));
+});
+
+test("a replaced key is refused from the network but still serves this computer", async () => {
+  const old = key;
+  assert.equal((await call("/api/key", { method: "POST", auth: PASSWORD })).status, 401, "the password alone may not replace the key");
+  assert.equal((await call("/api/key", { method: "POST", auth: old })).status, 200);
+  key = (await call("/api/pair", { method: "POST", headers: { "X-Daymark-Pair": "1" } })).data.key;
+  assert.notEqual(key, old);
+  assert.equal((await tool("get_overview", {}, old)).status, 200);
+  const outside = Object.values(networkInterfaces()).flat().find((entry) => entry.family === "IPv4" && !entry.internal);
+  if (outside) {
+    const remote = `http://${outside.address}:${new URL(base).port}`;
+    assert.equal((await fetch(`${remote}/api/sync/${old}`)).status, 404);
+    assert.equal((await fetch(`${remote}/api/sync/${key}`)).status, 200);
+    assert.equal((await fetch(`${remote}/api/agent/v1/capabilities`, { headers: { Authorization: `Bearer ${old}` } })).status, 401);
+  }
+});
+
+test("the daymark command needs no key on this PC, and the password keeps working beside it", async () => {
+  const command = fileURLToPath(new URL("../desktop/tools/daymark.mjs", import.meta.url));
+  const run = (args, input = "") => new Promise((resolve) => {
+    const program = spawn(process.execPath, [command, ...args], { env: { ...process.env, DAYMARK_SERVER: base } });
+    let out = ""; let problem = "";
+    program.stdout.on("data", (part) => { out += part; });
+    program.stderr.on("data", (part) => { problem += part; });
+    program.on("close", (code) => resolve({ code, out, problem }));
+    program.stdin.end(input);
+  });
+  const { task } = JSON.parse((await run(["call", "add_task", "title=From the command: a & b", "priority=2", "due_date=tomorrow"])).out);
+  assert.equal(task.title, "From the command: a & b");
+  assert.equal(task.priority, 2);
+  assert.equal(JSON.parse((await run(["call", "set_completed", "-"], JSON.stringify({ kind: "task", id: task.id, completed: true }))).out).task.status, "completed");
+  const wrong = await run(["call", "no_such_tool"]);
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.problem, /no tool named/);
+
+  const lines = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_item", arguments: { kind: "task", id: task.id } } },
+  ];
+  const answers = (await run(["mcp"], lines.map((line) => JSON.stringify(line)).join("\n"))).out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(answers.map((answer) => answer.id).sort(), [1, 2, 3]);
+  assert.ok(answers.find((answer) => answer.id === 2).result.tools.length >= 18);
+  assert.equal(answers.find((answer) => answer.id === 3).result.structuredContent.task.id, task.id);
+
+  // An agent that asks for a password still uses the one that was set.
+  assert.equal((await call("/api/password", { method: "PUT", body: { password: PASSWORD }, auth: key })).status, 200);
+  assert.equal((await rpc("tools/list", {}, { auth: PASSWORD })).status, 200);
+  assert.equal((await rpc("tools/list", {}, { auth: "not-the-password" })).status, 401);
+  assert.equal((await call("/mcp", { method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).status, 401);
+});
+
+test("guessing the password is stopped", async () => {
+  let last;
+  for (let attempt = 0; attempt < 12; attempt += 1) last = await rpc("tools/list", {}, { auth: `guess-${attempt}` });
+  assert.equal(last.status, 429);
+  assert.equal((await rpc("tools/list", {}, { auth: PASSWORD })).status, 200, "the right password, already in use, keeps working");
+});

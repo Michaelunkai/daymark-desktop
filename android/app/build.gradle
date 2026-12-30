@@ -1,0 +1,99 @@
+plugins {
+    id "com.android.application"
+}
+
+// The screens built by "npm run build". They are part of the APK, so the app opens
+// at once and without a connection.
+def daymarkWebClientDir = file("../../dist/client")
+def generatedDaymarkWebAssetsDir = layout.buildDirectory.dir("generated/daymarkWebAssets")
+
+// The signing key lives outside the repository. Every release must use the same key,
+// otherwise Android refuses to update the installed app.
+def signingFile = file(System.getenv("DAYMARK_SIGNING") ?: "missing-signing.properties")
+def signing = new Properties()
+if (signingFile.isFile()) signingFile.withInputStream { signing.load(it) }
+
+tasks.register("packageDaymarkWebClient", Sync) {
+    from(daymarkWebClientDir)
+    into(generatedDaymarkWebAssetsDir.map { it.dir("daymark") })
+    includeEmptyDirs = false
+    doFirst {
+        if (!new File(daymarkWebClientDir, "index.html").isFile()) {
+            throw new GradleException("Android packaging requires a built Daymark client. Run: npm run build")
+        }
+    }
+}
+
+android {
+    namespace "com.michaelunkai.daymark"
+    compileSdk 36
+    buildToolsVersion "36.0.0"
+
+    defaultConfig {
+        applicationId "com.michaelunkai.daymark"
+        minSdk 26
+        targetSdk 34
+        versionCode 41
+        versionName "1.5.2"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    sourceSets {
+        main {
+            assets.srcDir(generatedDaymarkWebAssetsDir)
+        }
+    }
+
+    // A second app beside the real one, for trying changes on a phone in use:
+    //   node scripts/build-android.mjs -PtestServer=http://ADDRESS:PORT
+    if (project.hasProperty("testServer")) {
+        defaultConfig {
+            applicationIdSuffix ".test"
+            resValue "string", "app_name", "Daymark test"
+            resValue "string", "default_server", project.property("testServer")
+        }
+    } else {
+        defaultConfig {
+            resValue "string", "app_name", "Daymark"
+            resValue "string", "default_server", "http://100.76.198.53:18780"
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (signing.storeFile) {
+                storeFile new File(signingFile.parentFile, signing.storeFile)
+                storePassword signing.storePassword
+                keyAlias signing.keyAlias
+                keyPassword signing.keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+        disable "OldTargetApi", "GradleDependency", "ExpiredTargetSdkVersion"
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("packageDaymarkWebClient")
+}

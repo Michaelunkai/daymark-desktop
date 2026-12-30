@@ -1,0 +1,20 @@
+node_modules/
+dist/
+release/
+.vite/
+*.log
+.env
+.env.*
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+
+# This computer only: paths, keys and personal data never belong in this public repository.
+daymark.local.json
+signing/
+signing.properties
+*.p12
+*.jks
+*.keystore
+data/

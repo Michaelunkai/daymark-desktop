@@ -1,0 +1,7 @@
+<resources>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting…</string>
+    <string name="shortcut_add">Add task</string>
+    <string name="shortcut_today">Today</string>
+    <string name="shortcut_order">Order</string>
+</resources>

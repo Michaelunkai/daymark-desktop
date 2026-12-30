@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Daymark: the day rising over the horizon, the lanes it organises below -->
+    <path android:pathData="M41.5,56 a12.5,12.5 0 0 1 25,0 z">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="41.5" android:startY="43.5"
+                android:endX="66.5" android:endY="56"
+                android:startColor="#FFA25E"
+                android:centerColor="#FF6A45"
+                android:endColor="#FF4530" />
+        </aapt:attr>
+    </path>
+    <!-- Sun rays -->
+    <path android:strokeColor="#FFCBA8" android:strokeWidth="3.6" android:strokeLineCap="round"
+        android:pathData="M54,38 L54,32" />
+    <path android:strokeColor="#FFCBA8" android:strokeWidth="3.6" android:strokeLineCap="round"
+        android:pathData="M37.94,38.17 L41.96,42.63" />
+    <path android:strokeColor="#FFCBA8" android:strokeWidth="3.6" android:strokeLineCap="round"
+        android:pathData="M70.06,38.17 L66.04,42.63" />
+    <!-- Horizon -->
+    <path android:fillColor="#F4F7FC"
+        android:pathData="M33.8,56 h40.4 a1.8,1.8 0 0 1 1.8,1.8 v0 a1.8,1.8 0 0 1 -1.8,1.8 h-40.4 a1.8,1.8 0 0 1 -1.8,-1.8 v0 a1.8,1.8 0 0 1 1.8,-1.8 z" />
+    <!-- Lane one: now -->
+    <path android:fillColor="#F4F7FC"
+        android:pathData="M33.5,64.2 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0" />
+    <path android:fillColor="#F4F7FC"
+        android:pathData="M43,65 h25.3 a1.7,1.7 0 0 1 1.7,1.7 v0 a1.7,1.7 0 0 1 -1.7,1.7 h-25.3 a1.7,1.7 0 0 1 -1.7,-1.7 v0 a1.7,1.7 0 0 1 1.7,-1.7 z" />
+    <!-- Lane two: next -->
+    <path android:fillColor="#F4F7FC" android:fillAlpha="0.76"
+        android:pathData="M33.5,70.6 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0" />
+    <path android:fillColor="#F4F7FC" android:fillAlpha="0.76"
+        android:pathData="M43,71.4 h17.8 a1.7,1.7 0 0 1 1.7,1.7 v0 a1.7,1.7 0 0 1 -1.7,1.7 h-17.8 a1.7,1.7 0 0 1 -1.7,-1.7 v0 a1.7,1.7 0 0 1 1.7,-1.7 z" />
+    <!-- Lane three: later -->
+    <path android:fillColor="#F4F7FC" android:fillAlpha="0.34"
+        android:pathData="M33.5,77 a2.5,2.5 0 1 0 5,0 a2.5,2.5 0 1 0 -5,0" />
+    <path android:fillColor="#F4F7FC" android:fillAlpha="0.34"
+        android:pathData="M43,77.8 h10.3 a1.7,1.7 0 0 1 1.7,1.7 v0 a1.7,1.7 0 0 1 -1.7,1.7 h-10.3 a1.7,1.7 0 0 1 -1.7,-1.7 v0 a1.7,1.7 0 0 1 1.7,-1.7 z" />
+</vector>

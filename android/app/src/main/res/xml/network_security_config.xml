@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PC is reached by its Tailscale or home network address, which differs per
+     installation and cannot be listed here. Tailscale encrypts that connection. The
+     app itself only ever talks to the paired PC (ServerAddresses). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

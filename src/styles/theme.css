@@ -1,0 +1,132 @@
+@import "./tokens.css";
+
+:root {
+  color-scheme: dark;
+    --color-canvas: #000000;
+  --color-surface: #0d1014;
+  --color-surface-raised: #14181f;
+  /* Hover must stay black like the surface — never lighten to grey. */
+  --color-surface-hover: #050507;
+  --color-surface-selected: #10302b;
+  --color-text-primary: #e8ecef;
+  --color-text-secondary: #b3bdc8;
+  --color-text-tertiary: #94a0ac;
+  --color-border: rgba(255, 255, 255, 0.09);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+  --color-surface-press: #1d232c;
+  --color-accent: #2de2c5;
+  --color-accent-hover: #5cebd4;
+  --color-accent-contrast: #050507;
+  --color-danger: #f87171;
+  --color-success: #4ade80;
+  --color-focus-ring: #2de2c5;
+  --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --body-font-weight: 400;
+
+  /*
+   * Compatibility aliases keep independently-owned feature styles on the
+   * shared semantic palette while they migrate away from older token names.
+   */
+  --canvas: var(--color-canvas);
+  --sidebar: var(--color-surface);
+  --surface: var(--color-surface);
+  --surface-raised: var(--color-surface-raised);
+  --surface-soft: var(--color-canvas);
+  --surface-tint: var(--color-surface-hover);
+  --surface-hover: var(--color-surface-hover);
+  --surfaceHover: var(--color-surface-hover);
+  --surface-muted: var(--color-canvas);
+  --surface-selected: var(--color-surface-selected);
+  --ink: var(--color-text-primary);
+  --ink-soft: var(--color-text-secondary);
+  --ink-muted: var(--color-text-tertiary);
+  --text-primary: var(--color-text-primary);
+  --text-secondary: var(--color-text-secondary);
+  --text-tertiary: var(--color-text-tertiary);
+  --textPrimary: var(--color-text-primary);
+  --textSecondary: var(--color-text-secondary);
+  --textTertiary: var(--color-text-tertiary);
+  --line: var(--color-border);
+  --line-strong: var(--color-border-strong);
+  --border: var(--color-border);
+  --border-subtle: var(--color-border);
+  --accent: var(--color-accent);
+  --accent-strong: var(--color-accent-hover);
+  --accent-soft: var(--color-surface-selected);
+  --accentHover: var(--color-accent-hover);
+  --teal: var(--color-success);
+  --teal-soft: var(--color-surface-hover);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.12);
+  --indigo: #98a2ad;
+  --focus: var(--color-focus-ring);
+  --focus-ring: var(--color-focus-ring);
+  --focusRing: var(--color-focus-ring);
+  --shadow: var(--shadow-raised);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+    --color-canvas: #000000;
+  --color-surface: #0d1014;
+  --color-surface-raised: #14181f;
+  /* Hover must stay black like the surface — never lighten to grey. */
+  --color-surface-hover: #050507;
+  --color-surface-selected: #10302b;
+  --color-text-primary: #e8ecef;
+  --color-text-secondary: #b3bdc8;
+  --color-text-tertiary: #94a0ac;
+  --color-border: rgba(255, 255, 255, 0.09);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+  --color-surface-press: #1d232c;
+  --color-accent: #2de2c5;
+  --color-accent-hover: #5cebd4;
+  --color-accent-contrast: #050507;
+  --color-danger: #f87171;
+  --color-success: #4ade80;
+  --color-focus-ring: #2de2c5;
+  --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --body-font-weight: 400;
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.12);
+  --indigo: #98a2ad;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    color-scheme: dark;
+      --color-canvas: #000000;
+  --color-surface: #0d1014;
+  --color-surface-raised: #14181f;
+  /* Hover must stay black like the surface — never lighten to grey. */
+  --color-surface-hover: #050507;
+  --color-surface-selected: #10302b;
+  --color-text-primary: #e8ecef;
+  --color-text-secondary: #b3bdc8;
+  --color-text-tertiary: #94a0ac;
+  --color-border: rgba(255, 255, 255, 0.09);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+  --color-surface-press: #1d232c;
+  --color-accent: #2de2c5;
+  --color-accent-hover: #5cebd4;
+  --color-accent-contrast: #050507;
+  --color-danger: #f87171;
+  --color-success: #4ade80;
+  --color-focus-ring: #2de2c5;
+    --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --amber: #fbbf24;
+    --amber-soft: rgba(251, 191, 36, 0.12);
+    --indigo: #98a2ad;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
