@@ -7,6 +7,8 @@ $ruleName = 'Daymark sync (phone access)'
 $taskName = 'DaymarkLocalSyncServer'
 $port = 18780
 $starter = Join-Path $PSScriptRoot 'ensure-server.vbs'
+# Tasks of earlier versions. Their scripts no longer exist, so they could only fail or flash a window.
+$oldTasks = 'DaymarkServerKeepAlive', 'DaymarkGuard', 'DaymarkSyncHealth', 'DaymarkSyncWatchdog', 'DaymarkSnap'
 
 function Test-Firewall {
     $rule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' }
@@ -17,10 +19,12 @@ function Test-Port { return ((netsh int ipv4 show excludedportrange protocol=tcp
 function Test-Task {
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     # Not whether it is enabled: the server turns it on again by itself, without asking for permission.
-    return [bool]($task -and "$($task.Actions[0].Arguments)" -like "*$starter*" -and $task.Triggers.Count -ge 2)
+    # Priority 7, the default for tasks, would make sync slow on a busy PC after every sign-in.
+    return [bool]($task -and "$($task.Actions[0].Arguments)" -like "*$starter*" -and $task.Settings.Priority -eq 5 -and @($task.Triggers | Where-Object { $_.Repetition.Interval -eq 'PT1M' }).Count -eq 1 -and @($task.Triggers | Where-Object { $_.Repetition.Interval -eq 'PT10M' }).Count -eq 1)
 }
+function Get-OldTask { return @(Get-ScheduledTask -TaskName $oldTasks -ErrorAction SilentlyContinue) }
 if ($Check) {
-    if ((Test-Firewall) -and (Test-Port) -and (Test-Task)) { exit 0 }
+    if ((Test-Firewall) -and (Test-Port) -and (Test-Task) -and (Get-OldTask).Count -eq 0) { exit 0 }
     exit 1
 }
 
@@ -52,14 +56,15 @@ if (-not (Test-Task)) {
     $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('//B //NoLogo "{0}" now' -f $starter)
     # At logon, and a cheap check every ten minutes that ends at once while the server runs.
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $User
+    # The first ten minutes every minute: the drive with Daymark may come up later than the sign-in.
+    $logon.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Minutes 10)).Repetition
     $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 10)
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -Priority 5
     $who = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $logon, $repeat -Settings $settings -Principal $who -Force | Out-Null
     Write-Step $(if (Test-Task) { 'task registered' } else { 'TASK NOT REGISTERED' })
 }
-# Earlier versions used a second task for the same check.
-if (Get-ScheduledTask -TaskName 'DaymarkServerKeepAlive' -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName 'DaymarkServerKeepAlive' -Confirm:$false; Write-Step 'old check task removed' }
-if ((Test-Firewall) -and (Test-Port) -and (Test-Task)) { exit 0 }
+foreach ($old in Get-OldTask) { $old | Unregister-ScheduledTask -Confirm:$false; Write-Step "old task removed: $($old.TaskName)" }
+if ((Test-Firewall) -and (Test-Port) -and (Test-Task) -and (Get-OldTask).Count -eq 0) { exit 0 }
 Write-Step "not complete: $($Error | Select-Object -First 3 | ForEach-Object { $_.Exception.Message })"
 exit 1

@@ -12,6 +12,9 @@ On the user's PC, use one of these. Both get access from the running server by t
 An agent that wants an address and a login uses `http://127.0.0.1:18780/mcp` and the connection password, which the user knows
 (details: `docs/CONNECT-AGENTS.md`).
 
+**An agent in the cloud** uses the address that `daymark public status` prints on the PC, ending in `/daymark/mcp`, with the same password.
+Never send one to an old address on `chatgpt.site`: nothing there is kept up to date, and its bot filter blocks agents.
+
 ## Change the app
 ```powershell
 git clone https://github.com/Michaelunkai/daymark-desktop.git   # skip if the folder exists
@@ -46,4 +49,6 @@ tasks, `signing` the phone app's key. Never edit files there by hand and never d
 - Merges must give the same result on every device. After changing `src/core`, `npm run test:core` must pass; it includes random tests.
 - Colors, sizes and touch targets: `DESIGN.md`. The last word in styles is `src/styles/refine.css`.
 - Daymark works without any account or cloud service. Keep it that way.
+- A tunnel reaches the server from this computer. Decide who is asking only with `callerAddress` and `isRelayed` (`server/auth.mjs`), and add a
+  route to `isAgentRoute` only if a stranger with the password may use it.
 - Stop programs by process id, never by name.

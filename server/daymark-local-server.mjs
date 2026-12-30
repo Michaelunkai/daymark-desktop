@@ -7,7 +7,7 @@ import http from "node:http";
 import { createHash, randomUUID, randomInt } from "node:crypto";
 import { gzip, gzipSync } from "node:zlib";
 import { networkInterfaces } from "node:os";
-import { createAuth, credentialOf, isOwnHost, isTrustedAddress } from "./auth.mjs";
+import { callerAddress, createAuth, credentialOf, isOwnHost, isRelayed, isTrustedAddress } from "./auth.mjs";
 import { SYNC_COLLECTIONS, cloneJson, createEmptyState, reduce, repairState } from "./core.mjs";
 import { createSyncIndex } from "./sync-index.mjs";
 import { createTools, ToolError } from "./tools.mjs";
@@ -27,7 +27,7 @@ const ATTACH_DIR = join(DATA_DIR, "attachments");
 const KEYS_FILE = join(DATA_DIR, "agent-keys.json");
 const RECEIPTS_FILE = join(DATA_DIR, "receipts.json");
 const PORT = Number(process.env.DAYMARK_LOCAL_PORT ?? 18780);
-const VERSION = "1.5.4";
+const VERSION = "1.5.5";
 const HISTORY_KEEP = 5;
 // Full-state sync PUTs carry the whole workspace (2.7MB on 2026-12-14 and growing).
 // The old 2.5MB cap silently destroyed the phone's pushes once its state outgrew it.
@@ -331,7 +331,35 @@ function json(res, body, status = 200, headers = CORS) {
     send(bytes);
   });
 }
-function isLoopback(req) { return /^(::1|(::ffff:)?127\.)/.test(String(req?.socket?.remoteAddress ?? "")); }
+/** A program on this computer itself; not something a proxy or tunnel on it passes on. */
+function isLoopback(req) { return /^(::1|(::ffff:)?127\.)/.test(callerAddress(req)); }
+
+// ---------- the public address (optional, `daymark public on`) ----------
+// A tunnel can make the agent part reachable from the internet, for agents that
+// run in the cloud. It carries MCP, its login and the agent API, always behind
+// the password. Pairing, sync, the screens and key management stay unreachable.
+const PUBLIC_FILE = join(DATA_DIR, "public-address.json");
+let publicCache = { mtimeMs: -1, url: null };
+function publicUrl() {
+  const mtimeMs = existsSync(PUBLIC_FILE) ? statSync(PUBLIC_FILE).mtimeMs : 0;
+  if (publicCache.mtimeMs !== mtimeMs) {
+    let url = null;
+    try { if (mtimeMs) url = new URL(JSON.parse(readFileSync(PUBLIC_FILE, "utf8")).url).href.replace(/\/$/, ""); } catch {}
+    publicCache = { mtimeMs, url };
+  }
+  return publicCache.url;
+}
+function isAgentRoute(pathname) {
+  return ["/", "/mcp", "/mcp/", "/api/openapi.json"].includes(pathname) || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-")
+    || (pathname.startsWith("/api/agent/v1/") && !pathname.startsWith("/api/agent/v1/keys"));
+}
+/** The address this request was made to, as the caller knows it. */
+function baseUrl(req) {
+  const secure = req.headers["x-forwarded-proto"] === "https";
+  const known = isRelayed(req) ? publicUrl() : null;
+  if (known && new URL(known).host === String(req.headers.host).toLowerCase()) return known;
+  return `${secure ? "https" : "http"}://${req.headers.host}`;
+}
 /** Addresses a phone can reach this computer on, best first: Tailscale works everywhere, LAN only at home. */
 function serverAddresses() {
   const found = Object.entries(networkInterfaces()).flatMap(([name, list]) => (list ?? [])
@@ -365,7 +393,7 @@ async function identify(req) {
   if (key) return key;
   const login = oauth.identify(secret);
   if (login) return login;
-  return (await auth.check(secret, req.socket.remoteAddress)) ? { id: "password", scopes: ["*"] } : null;
+  return (await auth.check(secret, callerAddress(req))) ? { id: "password", scopes: ["*"] } : null;
 }
 function hasScope(key, scope) { return key.scopes.includes("*") || key.scopes.includes(scope); }
 function nowIso() { return new Date().toISOString(); }
@@ -654,7 +682,7 @@ async function handleAgent(req, res, pathname, url = new URL("http://local/")) {
 
   if (!state) return json(res, { error: "workspace_not_initialized" }, 409);
   const key = await identify(req);
-  if (!key) return json(res, { error: auth.blocked(req.socket.remoteAddress) ? "too_many_attempts" : "unauthorized" }, auth.blocked(req.socket.remoteAddress) ? 429 : 401);
+  if (!key) return json(res, { error: auth.blocked(callerAddress(req)) ? "too_many_attempts" : "unauthorized" }, auth.blocked(callerAddress(req)) ? 429 : 401);
 
   if (pathname === "/tools" && req.method === "GET") return json(res, { tools: tools.list() });
   const toolMatch = pathname.match(/^\/tools\/([a-z_]{2,40})$/);
@@ -958,16 +986,20 @@ function clientManifest() {
 
 // ---------- AI agents: MCP, its login, and the API description ----------
 async function handleAgentEntry(req, res, pathname, url) {
-  // Behind an HTTPS proxy on this computer (for example Tailscale Serve) the public address is https.
-  const secure = isLoopback(req) && req.headers["x-forwarded-proto"] === "https";
-  const origin = `${secure ? "https" : "http"}://${req.headers.host}`;
+  const origin = baseUrl(req);
+  const relayed = isRelayed(req);
   const open = { ...CORS, "Access-Control-Allow-Headers": "*" };
+  // From outside, agents may also be web pages: every request has to carry its own secret, so no page can borrow a login.
+  const reply = relayed ? { ...CORS, "Access-Control-Expose-Headers": "WWW-Authenticate" } : {};
+  if (relayed && pathname === "/" && req.method !== "POST") {
+    return json(res, { name: "Daymark", mcp: `${origin}/mcp`, transport: "Streamable HTTP", login: "OAuth in the browser, or the header Authorization: Bearer <connection password>", openapi: `${origin}/api/openapi.json` }, 200, open);
+  }
   if (pathname === "/api/openapi.json") return json(res, openApi(tools.list(), origin, VERSION), 200, open);
   if (pathname.startsWith("/.well-known/oauth-protected-resource")) return json(res, oauth.resource(origin), 200, open);
   if (pathname.startsWith("/.well-known/oauth-authorization-server")) return json(res, oauth.metadata(origin), 200, open);
   if (pathname === "/oauth/register" && req.method === "POST") {
     let body; try { body = JSON.parse(await readBody(req, 20_000)); } catch { return json(res, { error: "invalid_client_metadata" }, 400, open); }
-    const answer = oauth.register(body);
+    const answer = oauth.register(body, relayed ? callerAddress(req) : null);
     return json(res, answer.body, answer.status, open);
   }
   if (pathname === "/oauth/token" && req.method === "POST") {
@@ -977,25 +1009,25 @@ async function handleAgentEntry(req, res, pathname, url) {
   if (pathname === "/oauth/authorize" && (req.method === "GET" || req.method === "POST")) {
     const params = req.method === "GET" ? url.searchParams : new URLSearchParams(await readBody(req, 20_000));
     const password = req.method === "POST" ? params.get("password") ?? "" : null;
-    const answer = await oauth.authorize(params, password, origin, req.socket.remoteAddress);
+    const answer = await oauth.authorize(params, password, origin, callerAddress(req));
     const headers = { "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" };
     if (answer.location) { res.writeHead(302, { ...headers, Location: answer.location }); return res.end(); }
     res.writeHead(answer.status, { ...headers, "Content-Type": "text/html; charset=utf-8" });
     return res.end(answer.html);
   }
-  if (pathname !== "/mcp") return json(res, { error: "not_found" }, 404, {});
+  if (!["/mcp", "/mcp/"].includes(pathname) && !(relayed && pathname === "/")) return json(res, { error: "not_found" }, 404, {});
   // A browser page may only call the MCP endpoint from this server's own origin.
-  if (req.headers.origin && req.headers.origin !== origin) return json(res, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Origin not allowed." } }, 403, {});
+  if (!relayed && req.headers.origin && req.headers.origin !== origin) return json(res, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Origin not allowed." } }, 403, {});
   if (!(await identify(req))) {
-    const blocked = auth.blocked(req.socket.remoteAddress);
+    const blocked = auth.blocked(callerAddress(req));
     return json(res, { error: blocked ? "too_many_attempts" : "unauthorized", message: "Log in, or send the connection password as a Bearer token." }, blocked ? 429 : 401,
-      { "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="daymark"` });
+      { ...reply, "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="daymark"` });
   }
-  if (req.method !== "POST") { res.writeHead(405, { Allow: "POST" }); return res.end(); }
-  let message; try { message = JSON.parse(await readBody(req, MAX_ATTACH_BODY)); } catch { return json(res, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "The body is not valid JSON." } }, 400, {}); }
+  if (req.method !== "POST") { res.writeHead(405, { ...reply, Allow: "POST" }); return res.end(); }
+  let message; try { message = JSON.parse(await readBody(req, MAX_ATTACH_BODY)); } catch { return json(res, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "The body is not valid JSON." } }, 400, reply); }
   const answer = mcp.handle(message, req.headers["mcp-protocol-version"]);
-  if (!answer.body) { res.writeHead(answer.status); return res.end(); }
-  return json(res, answer.body, answer.status, {});
+  if (!answer.body) { res.writeHead(answer.status, reply); return res.end(); }
+  return json(res, answer.body, answer.status, reply);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1003,10 +1035,10 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   // Request journal: makes every client's sync traffic observable on disk so
   // sync failures can be diagnosed from evidence instead of guesswork.
-  if (pathname.startsWith("/api/") && !pathname.endsWith("/claude-live")) {
+  if ((pathname.startsWith("/api/") && !pathname.endsWith("/claude-live")) || isRelayed(req)) {
     const started = Date.now();
     const isChanges = pathname.endsWith("/changes");
-    const reqLog = `${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${pathname.replace(/\/sync\/[A-Za-z0-9_-]{22}(?=\/|$)/, "/sync/<key>")} ua="${String(req.headers["user-agent"] ?? "").slice(0, 40)}" len=${req.headers["content-length"] ?? 0}`;
+    const reqLog = `${new Date().toISOString()} ${callerAddress(req)} ${req.method} ${pathname.replace(/\/sync\/[A-Za-z0-9_-]{22}(?=\/|$)/, "/sync/<key>")} ua="${String(req.headers["user-agent"] ?? "").slice(0, 40)}" len=${req.headers["content-length"] ?? 0}`;
     // Long-poll /changes: journal only deliveries (200) and aborts, never the 204 idle cycles.
     res.on("close", () => {
       if (isChanges && !res.writableFinished) logRequest(`${reqLog} -> ABORTED (${Date.now() - started}ms)`);
@@ -1021,27 +1053,28 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET,PUT,POST,PATCH,DELETE,OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, X-Daymark-Sync-Key, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type, Idempotency-Key, X-Daymark-Sync-Key, MCP-Protocol-Version, Mcp-Method, Mcp-Name" + (isRelayed(req) ? ", X-Daymark-Password, X-API-Key, Mcp-Session-Id, Last-Event-ID" : ""),
         "Access-Control-Max-Age": "7200",
       });
       return res.end();
     }
     if (pathname === "/api/health") return json(res, { service: "daymark-local", status: "ready", protocolVersion: 4, version: VERSION, serverTime: nowIso() });
     if (!isOwnHost(req.headers.host)) return json(res, { error: "unknown_host" }, 421, {});
+    if (isRelayed(req) && !isAgentRoute(pathname)) return json(res, { error: "not_found" }, 404, {});
     if (pathname === "/api/client") return json(res, clientManifest());
-    if (pathname === "/mcp" || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-") || pathname === "/api/openapi.json") return handleAgentEntry(req, res, pathname, url);
+    if ((isRelayed(req) && pathname === "/") || pathname === "/mcp" || pathname === "/mcp/" || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/oauth-") || pathname === "/api/openapi.json") return handleAgentEntry(req, res, pathname, url);
     // Pairing a device: the user's own computer or Tailscale devices need nothing
     // more; any other address needs the connection password. The custom header
     // keeps web pages out, because browsers may not send it across origins.
     if (pathname === "/api/pair" && req.method === "POST") {
       if (!req.headers["x-daymark-pair"]) return json(res, { error: "forbidden" }, 403, {});
-      const allowed = isTrustedAddress(req.socket.remoteAddress) || Boolean(await identify(req));
-      if (!allowed) return json(res, { error: auth.blocked(req.socket.remoteAddress) ? "too_many_attempts" : "password_required" }, 401, {});
+      const allowed = isTrustedAddress(callerAddress(req)) || Boolean(await identify(req));
+      if (!allowed) return json(res, { error: auth.blocked(callerAddress(req)) ? "too_many_attempts" : "password_required" }, 401, {});
       return json(res, { key: state.__syncKey, hosts: serverAddresses() }, 200, {});
     }
     if (pathname === "/api/connection" && req.method === "GET") {
       if (keyForToken(credentialOf(req), req)?.id !== "sync-key") return json(res, { error: "unauthorized" }, 401);
-      return json(res, { hosts: serverAddresses(), passwordSet: auth.hasPassword(), agents: oauth.agents(), version: VERSION });
+      return json(res, { hosts: serverAddresses(), publicUrl: publicUrl(), passwordSet: auth.hasPassword(), agents: oauth.agents(), version: VERSION });
     }
     const agentLogin = pathname.match(/^\/api\/connection\/agents\/([A-Za-z0-9_-]{8,60})$/);
     if (agentLogin && req.method === "DELETE") {
@@ -1067,7 +1100,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, { saved: true }, 200);
     }
     if (pathname === "/api/sync/pair-canonical" && req.method === "POST") {
-      if (!isTrustedAddress(req.socket.remoteAddress)) return json(res, { error: "password_required" }, 401);
+      if (!isTrustedAddress(callerAddress(req))) return json(res, { error: "password_required" }, 401);
       if (!state) return json(res, { error: "workspace_not_initialized" }, 409);
       const key = state.__syncKey;
       res.setHeader("Set-Cookie", `daymark.sync-key=${key}; Path=/; Max-Age=315360000; SameSite=Strict`);
@@ -1123,7 +1156,7 @@ const server = http.createServer(async (req, res) => {
           "Cache-Control": file.immutable ? "public, max-age=31536000, immutable" : "no-store",
           "Access-Control-Allow-Origin": "*",
         };
-        if (file.type.startsWith("text/html") && state?.__syncKey && isTrustedAddress(req.socket.remoteAddress)) {
+        if (file.type.startsWith("text/html") && state?.__syncKey && isTrustedAddress(callerAddress(req))) {
           headers["Set-Cookie"] = `daymark.sync-key=${state.__syncKey}; Path=/; Max-Age=315360000; SameSite=Strict`;
         }
         if (file.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? "")) && !isLoopback(req)) {
@@ -1264,64 +1297,11 @@ function armReminderTimers() {
   reminderTimers = wanted;
 }
 
-// ---------- single-entry consolidation (user law 2026-10-27) ----------
-// Exactly ONE Windows entry may carry Daymark background work: this server's
-// scheduled task. The relay, the zcode bridge, and the provider guard used to
-// be separate scheduled tasks/startup items; they are now supervised children
-// of this process (hidden, self-logging, auto-restarted). Set
-// DAYMARK_NO_CHILDREN=1 to run the server standalone (tests).
-const NO_CHILDREN = process.env.DAYMARK_NO_CHILDREN === "1";
-function spawnSupervised(name, args, restartDelayMs = 5_000) {
-  if (NO_CHILDREN) { console.log(`[daymark-local] children disabled; ${name} not started`); return; }
-  try {
-    const child = spawn(process.execPath, args, { windowsHide: true, stdio: "ignore" });
-    console.log(`[daymark-local] supervising ${name} pid=${child.pid}`);
-    child.on("exit", (code) => {
-      console.log(`[daymark-local] ${name} exited code=${code}; restart in ${restartDelayMs}ms`);
-      setTimeout(() => spawnSupervised(name, args, Math.min(restartDelayMs * 2, 60_000)), restartDelayMs);
-    });
-    child.on("error", (error) => {
-      console.log(`[daymark-local] ${name} spawn error: ${String(error?.message ?? error)}; retry in ${restartDelayMs}ms`);
-      setTimeout(() => spawnSupervised(name, args, Math.min(restartDelayMs * 2, 60_000)), restartDelayMs);
-    });
-  } catch (error) {
-    console.log(`[daymark-local] ${name} spawn failed: ${String(error?.message ?? error)}`);
-  }
-}
-function runProviderGuard() {
-  return; // 2026-12-15: external provider guard (outside this folder) retired
-  if (NO_CHILDREN) return;
-  try {
-    const child = spawn(process.execPath, [join(__dirname, "provider-config-guard.mjs")], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    child.on("error", () => {});
-  } catch {}
-}
-
-// USER LAW (2026-10-27): the Electron app historically re-registered a
-// login Run key on every launch. Old builds in the wild can still do it, so
-// the ONE remaining entry point (this server) scrubs the key at boot.
-function scrubAppRunKey() {
-  if (NO_CHILDREN) return;
-  try {
-    const child = spawn("reg.exe", ["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "com.michaelunkai.daymark.windows", "/f"], {
-      windowsHide: true,
-      stdio: "ignore",
-    });
-    child.on("error", () => {});
-  } catch {}
-}
-
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`[daymark-local] listening on http://127.0.0.1:${PORT} (LAN: port reachable via host IP)`);
   console.log(`[daymark-local] data dir: ${DATA_DIR}`);
   console.log(`[daymark-local] revision: ${revision}, state ${state ? JSON.stringify(state).length : 0} bytes`);
   armReminderTimers();
-  runProviderGuard();
-  scrubAppRunKey();
-  setInterval(runProviderGuard, 5 * 60_000);
 });
 
 // Keep reminder timers aligned with the live state: every committed revision
@@ -1334,9 +1314,8 @@ commitState = function (nextRevision, options) {
 };
 process.on("uncaughtException", e => { console.error("[daymark] uncaught", e); if (e && (e.code === "EACCES" || e.code === "EADDRINUSE")) process.exit(1); }); process.on("unhandledRejection", e => console.error("[daymark] unhandled", e));
 
-// Boot-start guard (2026-12-14): some external tool keeps disabling the
-// DaymarkLocalSyncServer scheduled task, which silently kills auto-start at the
-// next boot. Re-enable it (hidden, no window) whenever it is found disabled.
+// Start-up managers sometimes disable the scheduled task that starts this server.
+// Turn it on again, without a window. The Run entry starts the server at sign-in anyway.
 function guardOwnTask() {
   if (process.platform !== "win32" || process.env.DAYMARK_NO_TASK_GUARD === "1") return;
   const q = spawn("schtasks.exe", ["/Query", "/TN", "DaymarkLocalSyncServer", "/FO", "CSV", "/NH"], { windowsHide: true });
@@ -1351,4 +1330,4 @@ function guardOwnTask() {
   });
 }
 setTimeout(guardOwnTask, 10_000);
-setInterval(guardOwnTask, 5 * 60_000);
+setInterval(guardOwnTask, 60 * 60_000);

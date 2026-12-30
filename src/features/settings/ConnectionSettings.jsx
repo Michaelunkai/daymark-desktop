@@ -129,6 +129,7 @@ export function ConnectionSettings({ onNotice, syncKey }) {
             {connection?.passwordSet ? 'Password set' : 'No password yet'}
           </span>
         </div>
+        {connection?.publicUrl ? <CopyRow label="MCP address, from anywhere (agents in the cloud too)" onNotice={onNotice} value={`${connection.publicUrl}/mcp`} /> : null}
         <CopyRow label="MCP address, on this PC" onNotice={onNotice} value="http://127.0.0.1:18780/mcp" />
         {hosts.filter((host) => /^http:\/\/100\./.test(host)).map((host) => <CopyRow key={host} label="MCP address, on your other Tailscale devices" onNotice={onNotice} value={`${host}/mcp`} />)}
         <form className="connection-password" onSubmit={savePassword}>

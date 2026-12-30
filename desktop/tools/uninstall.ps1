@@ -1,5 +1,6 @@
 # Removes Daymark from Windows. Your tasks stay in the "data" folder unless you delete it yourself.
 $root = Split-Path -Parent $PSScriptRoot
+if (Test-Path (Join-Path $root 'data\public-address.json')) { & (Join-Path $PSScriptRoot 'daymark.cmd') public off 2>&1 | Out-Null }
 & (Join-Path $PSScriptRoot 'stop.ps1')
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'DaymarkLocalSyncServer' -ErrorAction SilentlyContinue
 Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Daymark' -Recurse -ErrorAction SilentlyContinue

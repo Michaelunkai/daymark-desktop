@@ -42,7 +42,8 @@ Daymark is an MCP server. Give the agent this address and log in with the connec
 http://127.0.0.1:18780/mcp
 ```
 
-Agents that run on the same PC can also start `daymark mcp`, which needs no password.
+Agents that run on the same PC can also start `daymark mcp`, which needs no password. For agents in the cloud, `daymark public on` gives
+Daymark an address on the internet through Tailscale; only the agent part answers there, behind the password.
 
 See [docs/CONNECT-AGENTS.md](docs/CONNECT-AGENTS.md) for ready-made commands, the plain HTTP API and OpenAPI.
 

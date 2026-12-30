@@ -2,6 +2,7 @@
 
 | | |
 |---|---|
+| MCP address from anywhere, also for agents in the cloud | `https://<PC name>.<tailnet>.ts.net/daymark/mcp`, after `daymark public on` |
 | MCP address on this PC | `http://127.0.0.1:18780/mcp` |
 | MCP address on your other Tailscale devices | `http://<Tailscale address of the PC>:18780/mcp`, shown under Settings → Connect AI agents |
 | Transport | Streamable HTTP. Protocol versions 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05 |
@@ -61,7 +62,35 @@ claude mcp add --scope user --transport http daymark http://127.0.0.1:18780/mcp 
 }
 ```
 
-Agents that run in the cloud cannot reach your PC. Only a program on the PC, or on a device in your Tailscale network, can connect.
+## Agents that run in the cloud
+
+An agent in the cloud (ChatGPT, Claude on the web, a WhatsApp or Slack agent) is not on your PC, so `127.0.0.1` and Tailscale
+addresses mean nothing to it. It needs the address "from anywhere":
+
+```powershell
+daymark public on
+```
+
+This uses Tailscale Funnel, which has to be installed and signed in on the PC. No Cloudflare and no other bot filter sits in between.
+`daymark public status` shows the address and checks it, `daymark public off` closes it. Settings → Connect AI agents shows it too.
+It stays on after a restart, and `gmark` opens it again on a PC that receives the `data` folder.
+
+- Only MCP, its login and the agent API answer there, always behind the password. Pairing, sync, the screens and key management do not.
+- Everyone on the internet can try to guess the password, so use a long one. After 10 wrong attempts an address has to wait 15 minutes, and
+  after 60 wrong attempts from all addresses together no new address gets in for the rest of that hour.
+- The PC has to be on. The first login can also happen in the browser, after which the agent holds its own access and no password.
+
+**When an agent says it is blocked:**
+
+| It says | Reason |
+|---|---|
+| Cloudflare, "bot", "challenge" | It uses an old address. Daymark is not behind Cloudflare. Give it the address from `daymark public status` |
+| Connection refused, timeout | It uses `127.0.0.1` or a `100.` address from the cloud, or the PC is off |
+| 401 | The password is missing or wrong. The header is `Authorization: Bearer <password>` |
+| 429 | Too many wrong passwords. Wait, or log in through the browser page later |
+| 404 | The address is incomplete. It ends in `/daymark/mcp` |
+
+Every request from outside is one line in `data/requests.log`, with the answer it got.
 
 ## Tools
 

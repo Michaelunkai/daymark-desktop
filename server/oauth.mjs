@@ -43,11 +43,26 @@ export function createOAuth({ auth, store }) {
   });
   const resource = (origin) => ({ resource: `${origin}/mcp`, resource_name: "Daymark", authorization_servers: [origin], bearer_methods_supported: ["header"], scopes_supported: ["daymark"] });
 
-  const register = (body) => {
+  // Anyone may register, so strangers get a limited number and never push out an agent that is logged in.
+  const recent = new Map();
+  const tooMany = (address) => {
+    const hour = Math.floor(Date.now() / 3_600_000);
+    if (recent.get("hour") !== hour) { recent.clear(); recent.set("hour", hour); }
+    recent.set(address, (recent.get(address) ?? 0) + 1);
+    return recent.get(address) > 30 || recent.size > 200;
+  };
+
+  const register = (body, stranger = null) => {
+    if (stranger && tooMany(stranger)) return { status: 429, body: { error: "too_many_registrations" } };
     const uris = Array.isArray(body?.redirect_uris) ? body.redirect_uris.map(String) : [];
-    if (!uris.length || uris.length > 10 || !uris.every(allowedUri)) return { status: 400, body: { error: "invalid_redirect_uri" } };
+    if (!uris.length || uris.length > 10 || !uris.every((uri) => uri.length <= 2000 && allowedUri(uri))) return { status: 400, body: { error: "invalid_redirect_uri" } };
     const client = { id: random("dmc_"), name: String(body.client_name ?? "AI agent").slice(0, 80), uris, createdAt: new Date().toISOString() };
-    store.update((data) => { data.clients = [...(data.clients ?? []), client].slice(-100); });
+    store.update((data) => { 
+      const used = new Set((data.tokens ?? []).map((entry) => entry.clientId));
+      const all = [...(data.clients ?? []), client];
+      const idle = all.filter((entry) => !used.has(entry.id)).slice(-100);
+      data.clients = all.filter((entry) => used.has(entry.id) || idle.includes(entry));
+    });
     return { status: 201, body: { client_id: client.id, client_id_issued_at: Math.floor(Date.now() / 1000), client_name: client.name, redirect_uris: uris, token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], scope: "daymark" } };
   };
 
@@ -63,10 +78,10 @@ export function createOAuth({ auth, store }) {
   async function authorize(params, password, origin, address) {
     const { client, redirect, problem } = readRequest(params);
     if (problem) return { status: 400, html: page({ problem }) };
-    if (password === null) return { status: 200, html: page({ client, params, redirect }) };
+    if (password === null) return { status: 200, html: page({ client, params, redirect, origin }) };
     if (!(await auth.check(password, address))) {
       const message = auth.blocked(address) ? "Too many wrong attempts. Wait 15 minutes, then try again." : "That password is not right. Try again.";
-      return { status: auth.blocked(address) ? 429 : 401, html: page({ client, params, redirect, message }) };
+      return { status: auth.blocked(address) ? 429 : 401, html: page({ client, params, redirect, origin, message }) };
     }
     const code = random("dmo_");
     for (const [key, entry] of codes) if (entry.expires < Date.now()) codes.delete(key);
@@ -128,13 +143,13 @@ export function createOAuth({ auth, store }) {
   return { metadata, resource, register, authorize, token, identify, agents, revoke, revokeAll };
 }
 
-function page({ client, params, redirect, message, problem }) {
+function page({ client, params, redirect, origin, message, problem }) {
   const fields = params ? [...params].filter(([name]) => name !== "password").map(([name, value]) => `<input type="hidden" name="${escape(name)}" value="${escape(value)}">`).join("") : "";
   const target = redirect ? new URL(redirect) : null;
   const body = problem
     ? `<h1>Cannot connect</h1><p>${escape(problem)}</p>`
     : `<h1>Connect to Daymark</h1><p><strong>${escape(client.name)}</strong> wants to read and change your tasks, notes, diary and reminders.</p>
-<form method="post" action="/oauth/authorize">${fields}<label for="password">Connection password</label>
+<form method="post" action="${escape(origin)}/oauth/authorize">${fields}<label for="password">Connection password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
 ${message ? `<p class="error" role="alert">${escape(message)}</p>` : ""}<button type="submit">Connect</button></form>
 <p class="small">After this you return to ${escape(target.protocol.startsWith("http") ? target.host : target.protocol.replace(":", ""))}.</p>`;

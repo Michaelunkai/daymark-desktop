@@ -22,7 +22,7 @@ async function start(port) {
   cpSync(fileURLToPath(new URL("./", import.meta.url)), join(root, "tools"), { recursive: true });
   mkdirSync(join(root, "dist", "client", "assets"), { recursive: true });
   writeFileSync(join(root, "dist", "client", "index.html"), "<!doctype html><title>Daymark</title>");
-  child = spawn(process.execPath, [join(root, "tools", "daymark-local-server.mjs")], { env: { ...process.env, DAYMARK_LOCAL_PORT: String(port), DAYMARK_LOCAL_DATA: join(root, "data"), DAYMARK_CLIENT_DIR: "", DAYMARK_NO_CHILDREN: "1", DAYMARK_DISABLE_REMINDER_VOICE: "1", DAYMARK_NO_TASK_GUARD: "1" }, stdio: "ignore" });
+  child = spawn(process.execPath, [join(root, "tools", "daymark-local-server.mjs")], { env: { ...process.env, DAYMARK_LOCAL_PORT: String(port), DAYMARK_LOCAL_DATA: join(root, "data"), DAYMARK_CLIENT_DIR: "", DAYMARK_DISABLE_REMINDER_VOICE: "1", DAYMARK_NO_TASK_GUARD: "1" }, stdio: "ignore" });
   base = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 100; attempt += 1) { try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {} await new Promise((resolve) => setTimeout(resolve, 50)); }
   throw new Error("The server did not start.");
@@ -271,6 +271,59 @@ test("an agent with only the address logs in through the password page", async (
   assert.ok(!stored.includes(renewed.data.access_token));
 });
 
+// What Tailscale Funnel and other tunnels do: connect from this computer and say who really asked.
+const outside = (from = "203.0.113.7") => ({ "X-Forwarded-For": from, "X-Forwarded-Proto": "https", "Tailscale-Funnel-Request": "?1" });
+
+test("through a tunnel only the agent part answers, and never without a login", async () => {
+  const headers = outside();
+  assert.equal((await call("/api/pair", { method: "POST", headers: { ...headers, "X-Daymark-Pair": "1" } })).status, 404);
+  assert.equal((await call("/api/pair", { method: "POST", auth: PASSWORD, headers: { ...headers, "X-Daymark-Pair": "1" } })).status, 404);
+  for (const path of [`/api/sync/${key}`, `/api/sync/${key}/changes?after=0&wait=0`, `/api/sync/${key}/reminder-feed?rev=0`, "/api/connection", "/api/client", "/index.html", "/assets/x.js", "/api/agent/v1/keys", "/settings"]) {
+    assert.equal((await call(path, { auth: key, headers })).status, 404, path);
+  }
+  for (const [path, method] of [["/api/key", "POST"], ["/api/password", "PUT"], ["/api/sync/pair-canonical", "POST"], ["/api/agent/v1/keys", "POST"]]) {
+    assert.equal((await call(path, { method, auth: key, headers, body: { password: "another-password" } })).status, 404, path);
+  }
+  // Each header alone is enough to count as a stranger.
+  for (const name of ["X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "Tailscale-Funnel-Request", "X-Forwarded-Host", "Via"]) {
+    assert.equal((await call("/api/pair", { method: "POST", headers: { [name]: "127.0.0.1", "X-Daymark-Pair": "1" } })).status, 404, name);
+  }
+  // Claiming to be this computer or a Tailscale device does not help.
+  for (const from of ["127.0.0.1", "100.68.3.62", "::1", "fd7a:115c:a1e0::1", ""]) {
+    assert.equal((await rpc("tools/list", {}, { auth: null, headers: outside(from) })).status, 401, from);
+    assert.equal((await call("/api/pair", { method: "POST", headers: { ...outside(from), "X-Daymark-Pair": "1" } })).status, 404, from);
+  }
+  const index = await call("/", { headers });
+  assert.equal(index.data.name, "Daymark");
+  assert.ok(!index.headers.get("set-cookie"));
+  assert.equal((await tool("get_overview", {}, PASSWORD)).status, 200);
+  assert.equal((await call("/api/agent/v1/tools/get_overview", { method: "POST", body: {}, auth: PASSWORD, headers })).status, 200);
+  assert.equal((await rpc("tools/list", {}, { headers })).status, 200);
+  assert.equal((await rpc("tools/list", {}, { headers: { ...headers, Origin: "https://agent.example" } })).headers.get("access-control-allow-origin"), "*");
+  assert.equal((await call("/", { method: "POST", auth: PASSWORD, headers, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).status, 200, "the address without /mcp works too");
+});
+
+test("the login works under the public address, including its folder", async () => {
+  const host = new URL(base).host;
+  const file = join(root, "data", "public-address.json");
+  writeFileSync(file, JSON.stringify({ url: `https://${host}/daymark` }));
+  try {
+    const headers = outside();
+    const refused = await rpc("tools/list", {}, { auth: null, headers });
+    assert.match(refused.headers.get("www-authenticate"), new RegExp(`resource_metadata="https://${host}/daymark/\\.well-known/oauth-protected-resource/mcp"`));
+    assert.equal((await call("/.well-known/oauth-protected-resource/mcp", { headers })).data.resource, `https://${host}/daymark/mcp`);
+    const metadata = (await call("/.well-known/oauth-authorization-server", { headers })).data;
+    assert.equal(metadata.issuer, `https://${host}/daymark`);
+    assert.equal(metadata.token_endpoint, `https://${host}/daymark/oauth/token`);
+    const client = (await call("/oauth/register", { method: "POST", headers, body: { client_name: "Cloud", redirect_uris: ["https://agent.example/cb"] } })).data;
+    const query = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: "https://agent.example/cb", code_challenge: "a".repeat(43), code_challenge_method: "S256" });
+    assert.ok((await call(`/oauth/authorize?${query}`, { headers })).data.includes(`action="https://${host}/daymark/oauth/authorize"`));
+    assert.equal((await call("/api/connection", { auth: key })).data.publicUrl, `https://${host}/daymark`);
+    // Without a tunnel nothing changes.
+    assert.equal((await call("/.well-known/oauth-authorization-server")).data.issuer, base);
+  } finally { rmSync(file); }
+});
+
 test("a replaced key is refused from the network but still serves this computer", async () => {
   const old = key;
   assert.equal((await call("/api/key", { method: "POST", auth: PASSWORD })).status, 401, "the password alone may not replace the key");
@@ -278,9 +331,9 @@ test("a replaced key is refused from the network but still serves this computer"
   key = (await call("/api/pair", { method: "POST", headers: { "X-Daymark-Pair": "1" } })).data.key;
   assert.notEqual(key, old);
   assert.equal((await tool("get_overview", {}, old)).status, 200);
-  const outside = Object.values(networkInterfaces()).flat().find((entry) => entry.family === "IPv4" && !entry.internal);
-  if (outside) {
-    const remote = `http://${outside.address}:${new URL(base).port}`;
+  const lan = Object.values(networkInterfaces()).flat().find((entry) => entry.family === "IPv4" && !entry.internal);
+  if (lan) {
+    const remote = `http://${lan.address}:${new URL(base).port}`;
     assert.equal((await fetch(`${remote}/api/sync/${old}`)).status, 404);
     assert.equal((await fetch(`${remote}/api/sync/${key}`)).status, 200);
     assert.equal((await fetch(`${remote}/api/agent/v1/capabilities`, { headers: { Authorization: `Bearer ${old}` } })).status, 401);
@@ -328,4 +381,16 @@ test("guessing the password is stopped", async () => {
   for (let attempt = 0; attempt < 12; attempt += 1) last = await rpc("tools/list", {}, { auth: `guess-${attempt}` });
   assert.equal(last.status, 429);
   assert.equal((await rpc("tools/list", {}, { auth: PASSWORD })).status, 200, "the right password, already in use, keeps working");
+});
+
+test("guessing the password from the internet is stopped, from one address and from many", async () => {
+  const guess = (from, password) => rpc("tools/list", {}, { auth: password, headers: outside(from) }).then((answer) => answer.status);
+  assert.equal(await guess("198.51.100.200", PASSWORD), 200);
+  for (let index = 0; index < 10; index += 1) assert.equal(await guess("198.51.100.1", `wrong-${index}`), index === 9 ? 429 : 401);
+  assert.equal(await guess("198.51.100.1", PASSWORD), 429, "a blocked address does not learn that a guess was right");
+  assert.equal(await guess("2001:db8:1:2:aaaa::1", "wrong"), 401);
+  for (let index = 0; index < 60; index += 1) await guess(`198.51.101.${index}`, `wrong-${index}`);
+  assert.equal(await guess("198.51.102.1", PASSWORD), 429, "after many wrong guesses no new stranger gets in");
+  assert.equal(await guess("198.51.100.200", PASSWORD), 200, "an address that logged in before is not locked out");
+  assert.equal((await tool("get_overview", {}, key)).status, 200);
 });

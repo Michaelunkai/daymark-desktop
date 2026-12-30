@@ -61,6 +61,11 @@ for ($attempt = 0; $attempt -lt 60 -and -not $ready; $attempt++) {
     try { $ready = (Invoke-RestMethod 'http://127.0.0.1:18780/api/health' -TimeoutSec 2).status -eq 'ready' } catch { Start-Sleep -Milliseconds 500 }
 }
 if (-not $ready) { throw "The Daymark server did not start. See $root\logs\server.log" }
+# 6. The address for agents in the cloud, only if it was switched on before ("daymark public on").
+if (Test-Path (Join-Path $root 'data\public-address.json')) {
+    $answer = & { $ErrorActionPreference = 'Continue'; & (Join-Path $PSScriptRoot 'daymark.cmd') public keep 2>&1 }
+    if ($LASTEXITCODE -ne 0) { Write-Host "Agents in the cloud cannot connect yet. $answer" -ForegroundColor Yellow }
+}
 if (-not $NoLaunch) { Start-Process $app -WorkingDirectory $root }
 Write-Host "Daymark $version is ready in $root"
 $global:LASTEXITCODE = 0

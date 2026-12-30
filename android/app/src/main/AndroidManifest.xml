@@ -83,14 +83,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
-        <activity
-            android:name=".ReminderDebugReceiver"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:noHistory="true" />
-        <!-- Exact reminder alarms (user law 2026-10-27): these were the
-             missing piece — the receiver classes existed but were never
-             registered, so scheduled alarms never delivered. -->
         <receiver
             android:name="com.michaelunkai.daymark.ReminderAlarmReceiver"
             android:exported="false" />

@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { publicAddress } from "./public-address.mjs";
 
 const server = process.env.DAYMARK_SERVER ?? "http://127.0.0.1:18780";
 const starter = path.join(path.dirname(fileURLToPath(import.meta.url)), "ensure-server.vbs");
@@ -113,7 +114,8 @@ daymark tools                  every tool with its arguments
 daymark call <tool> name=value ...   run any tool, for example:
                                daymark call add_task title="Buy milk" due_date=tomorrow priority=2
                                ("-" instead reads the arguments as JSON from standard input)
-daymark mcp                    MCP server over stdio, for AI agents on this PC`;
+daymark mcp                    MCP server over stdio, for AI agents on this PC
+daymark public on|off|status   an address on the internet, for agents that run in the cloud`;
 
 const [command = "help", ...rest] = process.argv.slice(2);
 const commands = {
@@ -126,6 +128,7 @@ const commands = {
   done: async () => show(await call("set_completed", { kind: "task", id: rest[0], completed: true })),
   delete: async () => show(await call("delete_item", { kind: "task", id: rest[0] })),
   tools: async () => show(await listTools()),
+  public: async () => show(await publicAddress(rest[0])),
   call: async () => show(await call(rest[0], await readArguments(rest[0], rest.slice(1)))),
 };
 try {
