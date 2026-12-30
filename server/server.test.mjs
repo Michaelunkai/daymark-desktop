@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -322,6 +322,74 @@ test("the login works under the public address, including its folder", async () 
     // Without a tunnel nothing changes.
     assert.equal((await call("/.well-known/oauth-authorization-server")).data.issuer, base);
   } finally { rmSync(file); }
+});
+
+test("daymark public on opens only its own routes, proves they are safe, and closes them if they are not", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "daymark-public-"));
+  const store = join(folder, "serve.json");
+  const put = (config) => writeFileSync(store, JSON.stringify(config));
+  const get = () => JSON.parse(readFileSync(store, "utf8"));
+  const saved = join(root, "data", "public-address.json");
+  // Stands in for tailscale.exe and keeps its settings in a file.
+  writeFileSync(join(folder, "tailscale.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
+const store = ${JSON.stringify(store)}; const config = JSON.parse(readFileSync(store, "utf8")); const words = process.argv.slice(2);
+if (words[0] === "serve") console.log(JSON.stringify(config));
+else {
+  const value = (name) => words.find((word) => word.startsWith(name + "="))?.slice(name.length + 1);
+  const port = value("--https"); const host = "pc.example.ts.net:" + port;
+  config.TCP ??= {}; config.Web ??= {}; config.AllowFunnel ??= {};
+  const site = (config.Web[host] ??= { Handlers: {} });
+  if (words.at(-1) === "off") delete site.Handlers[value("--set-path")];
+  else { config.TCP[port] = { HTTPS: true }; config.AllowFunnel[host] = true; site.Handlers[value("--set-path")] = { Proxy: words.at(-1) }; }
+  writeFileSync(store, JSON.stringify(config));
+}`);
+  // Stands in for the tunnel: longest matching route, route removed from the path, the sender named in headers.
+  let marks = true;
+  const tunnel = http.createServer((request, response) => {
+    const routes = get().Web["pc.example.ts.net:8443"].Handlers;
+    const route = Object.keys(routes).filter((name) => request.url === name || request.url.startsWith(name.replace(/\/?$/, "/"))).sort((a, b) => b.length - a.length)[0];
+    const to = new URL(routes[route].Proxy);
+    const path = (to.pathname === "/" ? "" : to.pathname) + (request.url.slice(route.length) || (to.pathname === "/" ? "/" : ""));
+    const headers = { ...request.headers, host: marks ? "pc.example.ts.net:8443" : request.headers.host, ...(marks ? { "x-forwarded-host": "pc.example.ts.net:8443", "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.9", "tailscale-funnel-request": "?1" } : {}) };
+    request.pipe(http.request({ host: to.hostname, port: to.port, path, method: request.method, headers }, (answer) => { response.writeHead(answer.statusCode, answer.headers); answer.pipe(response); }));
+  });
+  const probe = await freePort();
+  await new Promise((resolve) => tunnel.listen(probe, "127.0.0.1", resolve));
+  const run = (action, target = base) => new Promise((resolve) => execFile(process.execPath, [fileURLToPath(new URL("../desktop/tools/daymark.mjs", import.meta.url)), "public", action], { env: { ...process.env, DAYMARK_SERVER: target, DAYMARK_LOCAL_DATA: join(root, "data"), DAYMARK_TAILSCALE: join(folder, "tailscale.mjs"), DAYMARK_PUBLIC_PROBE: `http://127.0.0.1:${probe}` } }, (error, out, problem) => resolve({ code: error ? 1 : 0, out, problem })));
+  try {
+    // 443 serves only the user's own devices: opening it would publish that program. 8443 is already public.
+    const mine = { TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true } }, Web: { "pc.example.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:1" } } }, "pc.example.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:2" } } } }, AllowFunnel: { "pc.example.ts.net:8443": true } };
+    put(mine);
+    const opened = await run("on");
+    assert.equal(opened.code, 0, opened.problem);
+    assert.equal(JSON.parse(opened.out).mcp, "https://pc.example.ts.net:8443/daymark/mcp");
+    assert.equal(get().AllowFunnel["pc.example.ts.net:443"], undefined);
+    assert.equal(get().Web["pc.example.ts.net:8443"].Handlers["/"].Proxy, "http://127.0.0.1:2");
+    const outsideCall = await fetch(`http://127.0.0.1:${probe}/daymark/mcp`, { method: "POST", headers: { Authorization: `Bearer ${PASSWORD}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    assert.ok((await outsideCall.json()).result.tools.length > 10);
+    assert.equal((await run("off")).code, 0);
+    assert.deepEqual(get(), mine);
+    assert.equal(existsSync(saved), false);
+    // A tunnel that hides that the sender is a stranger: closed again at once.
+    marks = false;
+    const unsafe = await run("on");
+    assert.equal(unsafe.code, 1);
+    assert.match(unsafe.problem, /closed again: it would have given a stranger full access/);
+    assert.deepEqual(get(), mine);
+    assert.equal(existsSync(saved), false);
+    // Every port is private: refuse.
+    put({ TCP: { 443: {}, 8443: {}, 10000: {} }, Web: {} });
+    assert.match((await run("on")).problem, /only your own devices/);
+    // A server that would trust the tunnel is never opened.
+    const old = http.createServer((request, response) => response.writeHead(401).end("{}"));
+    const oldPort = await freePort();
+    await new Promise((resolve) => old.listen(oldPort, "127.0.0.1", resolve));
+    put({});
+    const refused = await run("on", `http://127.0.0.1:${oldPort}`);
+    old.close();
+    assert.match(refused.problem, /too old/);
+    assert.deepEqual(get(), {});
+  } finally { tunnel.close(); tunnel.closeAllConnections(); rmSync(saved, { force: true }); rmSync(folder, { recursive: true, force: true }); }
 });
 
 test("a replaced key is refused from the network but still serves this computer", async () => {

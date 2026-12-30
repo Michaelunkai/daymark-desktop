@@ -56,6 +56,27 @@ function choose(config) {
   return port;
 }
 
+/** Asks the real public address for what a stranger must not get. The answer decides whether it stays open. */
+async function prove(url) {
+  const place = process.env.DAYMARK_PUBLIC_PROBE ?? new URL(url).origin;
+  const ask = (route, options) => fetch(place + route, { ...options, redirect: "manual", signal: AbortSignal.timeout(8000) });
+  let problem = "";
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (attempt) await new Promise((done) => setTimeout(done, 2000));
+    try {
+      const pair = await ask("/daymark/api/pair", { method: "POST", headers: { "X-Daymark-Pair": "1" } });
+      if (pair.ok) return "it would have given a stranger full access";
+      const mcp = await ask("/daymark/mcp", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const login = await ask("/.well-known/oauth-authorization-server/daymark").then((response) => response.json());
+      if (pair.status === 404 && mcp.status === 401 && login.issuer === url) return null;
+      problem = `unexpected answers (${pair.status}, ${mcp.status}, ${login.issuer})`;
+    } catch (error) {
+      problem = `it does not answer (${error.message})`;
+    }
+  }
+  return problem;
+}
+
 async function on() {
   const health = await fetch(`${target}/api/connection`, { headers: { "X-Forwarded-For": "203.0.113.1" } }).catch(() => null);
   if (health?.status !== 404) throw new Error("The running Daymark server is too old to be opened to the internet, or it does not run. Run gmark first.");
@@ -70,6 +91,11 @@ async function on() {
   const url = `https://${port === 443 ? host.replace(/:443$/, "") : host}/daymark`;
   mkdirSync(dataFolder, { recursive: true });
   writeFileSync(file, JSON.stringify({ url, port }, null, 2));
+  const problem = await prove(url);
+  if (problem) {
+    await off();
+    throw new Error(`The public address was closed again: ${problem}.`);
+  }
   return { url, mcp: `${url}/mcp` };
 }
 

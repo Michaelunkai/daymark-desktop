@@ -72,6 +72,7 @@ daymark public on
 ```
 
 This uses Tailscale Funnel, which has to be installed and signed in on the PC. No Cloudflare and no other bot filter sits in between.
+The command asks the new address for things a stranger must not get, and closes it again if one is given.
 `daymark public status` shows the address and checks it, `daymark public off` closes it. Settings → Connect AI agents shows it too.
 It stays on after a restart, and `gmark` opens it again on a PC that receives the `data` folder.
 

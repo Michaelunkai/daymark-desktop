@@ -27,7 +27,7 @@ const ATTACH_DIR = join(DATA_DIR, "attachments");
 const KEYS_FILE = join(DATA_DIR, "agent-keys.json");
 const RECEIPTS_FILE = join(DATA_DIR, "receipts.json");
 const PORT = Number(process.env.DAYMARK_LOCAL_PORT ?? 18780);
-const VERSION = "1.5.5";
+const VERSION = "1.5.6";
 const HISTORY_KEEP = 5;
 // Full-state sync PUTs carry the whole workspace (2.7MB on 2026-12-14 and growing).
 // The old 2.5MB cap silently destroyed the phone's pushes once its state outgrew it.
